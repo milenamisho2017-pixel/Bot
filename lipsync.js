@@ -1,5 +1,5 @@
 
-/* AI Lip-Sync Studio add-on for Бот. Requires lipsync_server.py on the same origin. */
+/* AI Lip-Sync Studio for Бот: fal.ai + Sync Labs */
 (() => {
   'use strict';
 
@@ -22,7 +22,6 @@
   const clipPanel = $('#p-clip');
 
   if (!tabBar || !studio || !clipPanel) return;
-
   if ($('#p-lipsync') || tabBar.querySelector('[data-t="lipsync"]')) return;
 
   const css = make('style');
@@ -50,15 +49,19 @@
       color:#aaa;
       line-height:1.45
     }
-    #p-lipsync .ls-file {
+    #p-lipsync .ls-file,
+    #p-lipsync .ls-select {
       display:block;
       width:100%;
       padding:12px;
       border-radius:10px;
       background:#353535;
       color:#fff;
-      border:1px dashed #666;
+      border:1px solid #555;
       font:inherit
+    }
+    #p-lipsync .ls-file {
+      border-style:dashed
     }
     #p-lipsync .ls-preview {
       width:100%;
@@ -105,9 +108,6 @@
       color:#fff;
       font:inherit
     }
-    #p-lipsync .ls-cancel:disabled {
-      opacity:.45
-    }
     #p-lipsync .ls-status {
       font-size:14px;
       color:#ddd;
@@ -137,7 +137,17 @@
     }
     #p-lipsync .ls-cost {
       font-size:12px;
-      color:#999
+      color:#aaa;
+      line-height:1.5
+    }
+    #p-lipsync .ls-quote {
+      display:none;
+      padding:12px;
+      background:#202020;
+      border:1px solid #666;
+      border-radius:10px;
+      font-size:14px;
+      line-height:1.5
     }
   `;
   document.head.appendChild(css);
@@ -147,7 +157,6 @@
     'data-t': 'lipsync',
     text: '🎤 Lip-Sync'
   });
-
   tabBar.appendChild(tab);
 
   const panel = make('div', {
@@ -159,8 +168,8 @@
     <div class="ls-card">
       <div class="ls-title">1. Снимка на лицето</div>
       <div class="ls-muted">
-        Качи ясна снимка, на която лицето е фронтално и добре осветено.
-        За вертикално видео снимката се кадрира автоматично във формат 9:16.
+        Качи ясна снимка с фронтално и добре осветено лице.
+        Снимката се кадрира автоматично във формат 9:16.
       </div>
       <input class="ls-file" id="ls-image"
         type="file" accept="image/jpeg,image/png,image/webp">
@@ -172,7 +181,6 @@
       <div class="ls-title">2. Твоята песен</div>
       <div class="ls-muted">
         Качи MP3, WAV, M4A, AAC или OGG.
-        Готовото видео ще следва продължителността на аудиото.
       </div>
       <input class="ls-file" id="ls-audio"
         type="file" accept="audio/*,.mp3,.wav,.m4a,.aac,.ogg">
@@ -181,21 +189,47 @@
     </div>
 
     <div class="ls-card">
-      <div class="ls-title">3. Генериране</div>
+      <div class="ls-title">3. Избери AI доставчик</div>
+      <select class="ls-select" id="ls-provider">
+        <option value="fal">fal.ai</option>
+        <option value="sync">Sync Labs · до 15 секунди</option>
+      </select>
+      <div class="ls-muted" id="ls-provider-info">
+        Избрана е услугата fal.ai.
+      </div>
+    </div>
+
+    <div class="ls-card">
+      <div class="ls-title">4. Потвърждение</div>
 
       <label class="ls-consent">
         <input id="ls-consent" type="checkbox">
         <span>
           Потвърждавам, че имам право да използвам тази снимка
           и този аудиозапис, и давам съгласие файловете да бъдат
-          изпратени към AI услугата за създаване на видеото.
+          изпратени към избраната AI услуга.
         </span>
       </label>
 
       <button class="ls-action" id="ls-generate"
         type="button" disabled>
-        ✨ Създай реалистично Lip-Sync видео
+        ✨ Създай Lip-Sync видео
       </button>
+
+      <div class="ls-quote" id="ls-quote">
+        <div id="ls-quote-text"></div>
+        <label class="ls-consent" style="margin-top:12px">
+          <input id="ls-cost-confirm" type="checkbox">
+          <span>
+            Видях показаната цена и изрично потвърждавам,
+            че желая да стартирам генерирането.
+          </span>
+        </label>
+        <button class="ls-action" id="ls-confirm-generate"
+          type="button" disabled style="margin-top:10px">
+          Потвърждавам и стартирам
+        </button>
+      </div>
 
       <button class="ls-cancel" id="ls-cancel"
         type="button" hidden>
@@ -206,11 +240,9 @@
         Първо избери снимка и песен.
       </div>
 
-      <div class="ls-cost">
-        AI генерирането е платена услуга на fal.ai.
-        Провери актуалната цена преди генериране.
-        Спирането на изчакването не прекратява вече изпратена
-        AI заявка и тя може да бъде таксувана.
+      <div class="ls-cost" id="ls-cost">
+        Генерирането чрез AI може да бъде платено.
+        Спирането на изчакването не прекратява вече изпратена заявка.
       </div>
     </div>
 
@@ -231,6 +263,8 @@
   const imagePreview = $('#ls-image-preview');
   const audioPreview = $('#ls-audio-preview');
   const audioName = $('#ls-audio-name');
+  const providerSelect = $('#ls-provider');
+  const providerInfo = $('#ls-provider-info');
   const consent = $('#ls-consent');
   const generate = $('#ls-generate');
   const cancel = $('#ls-cancel');
@@ -238,34 +272,56 @@
   const resultBox = $('#ls-result');
   const video = $('#ls-video');
   const download = $('#ls-download');
+  const quoteBox = $('#ls-quote');
+  const quoteText = $('#ls-quote-text');
+  const costConfirm = $('#ls-cost-confirm');
+  const confirmGenerate = $('#ls-confirm-generate');
+  const costInfo = $('#ls-cost');
 
   let imageData = null;
   let audioData = null;
   let audioObjectUrl = null;
+  let audioDuration = null;
   let busy = false;
   let pollController = null;
+  let estimateId = null;
+  let idempotencyKey = null;
+  let quotedFingerprint = null;
 
   function setStatus(message) {
     status.textContent = message;
   }
 
-  function updateButton() {
-    generate.disabled =
-      busy || !imageData || !audioData || !consent.checked;
+  function provider() {
+    return providerSelect.value;
+  }
 
+  function updateButton() {
+    const ready = !!imageData && !!audioData && consent.checked;
+
+    generate.disabled = busy || !ready;
     cancel.hidden = !busy;
+
+    confirmGenerate.disabled =
+      busy || !costConfirm.checked || !estimateId;
+  }
+
+  function resetQuote() {
+    estimateId = null;
+    idempotencyKey = null;
+    quotedFingerprint = null;
+    quoteBox.style.display = 'none';
+    costConfirm.checked = false;
+    confirmGenerate.disabled = true;
   }
 
   function dataUrl(file) {
     return new Promise((resolve, reject) => {
       const reader = new FileReader();
-
       reader.onload = () => resolve(reader.result);
-
-      reader.onerror = () => {
-        reject(new Error('Не успях да прочета аудиофайла.'));
-      };
-
+      reader.onerror = () => reject(
+        new Error('Не успях да прочета аудиофайла.')
+      );
       reader.readAsDataURL(file);
     });
   }
@@ -279,7 +335,6 @@
         try {
           const W = 720;
           const H = 1280;
-
           const scale = Math.max(
             W / img.naturalWidth,
             H / img.naturalHeight
@@ -295,23 +350,15 @@
           canvas.height = H;
 
           const ctx = canvas.getContext('2d');
-
           if (!ctx) {
             throw new Error(
               'Браузърът не поддържа обработка на снимки.'
             );
           }
 
-          ctx.drawImage(
-            img,
-            sx, sy, sw, sh,
-            0, 0, W, H
-          );
-
+          ctx.drawImage(img, sx, sy, sw, sh, 0, 0, W, H);
           URL.revokeObjectURL(url);
-
           resolve(canvas.toDataURL('image/jpeg', 0.88));
-
         } catch (error) {
           URL.revokeObjectURL(url);
           reject(error);
@@ -347,22 +394,18 @@
       function aborted() {
         clearTimeout(timer);
         signal.removeEventListener('abort', aborted);
-
         reject(new DOMException(
           'Изчакването е прекъснато.',
           'AbortError'
         ));
       }
 
-      signal.addEventListener('abort', aborted, {
-        once: true
-      });
+      signal.addEventListener('abort', aborted, { once: true });
     });
   }
 
   async function api(path, options = {}) {
     const response = await fetch(API + path, options);
-
     const data = await response.json().catch(() => ({}));
 
     if (!response.ok) {
@@ -374,8 +417,34 @@
     return data;
   }
 
+  function updateProviderInfo() {
+    resetQuote();
+
+    if (provider() === 'sync') {
+      providerInfo.textContent =
+        'Sync Labs: максимум 15 секунди. Първо ще проверим цената. ' +
+        'Няма да започне генериране без отделно потвърждение.';
+      generate.textContent = 'Провери цена и продължителност';
+      costInfo.textContent =
+        'Sync Labs може да използва платени кредити. ' +
+        'Преди генериране ще видиш предварителната оценка.';
+    } else {
+      providerInfo.textContent =
+        'Избрана е услугата fal.ai.';
+      generate.textContent = '✨ Създай Lip-Sync видео';
+      costInfo.textContent =
+        'fal.ai е платена услуга. Провери актуалната цена ' +
+        'в акаунта си преди генериране.';
+    }
+
+    updateButton();
+  }
+
+  providerSelect.addEventListener('change', updateProviderInfo);
+
   imageInput.addEventListener('change', async () => {
     imageData = null;
+    resetQuote();
 
     imagePreview.removeAttribute('src');
     imagePreview.style.display = 'none';
@@ -403,16 +472,11 @@
 
     try {
       imageData = await portraitJpeg(file);
-
       imagePreview.src = imageData;
       imagePreview.style.display = 'block';
-
       setStatus('Снимката е готова.');
-
     } catch (error) {
-      setStatus(
-        error.message || 'Неуспешна обработка на снимката.'
-      );
+      setStatus(error.message || 'Неуспешна обработка на снимката.');
     }
 
     updateButton();
@@ -420,6 +484,8 @@
 
   audioInput.addEventListener('change', async () => {
     audioData = null;
+    audioDuration = null;
+    resetQuote();
 
     const file = audioInput.files && audioInput.files[0];
 
@@ -445,7 +511,6 @@
     }
 
     audioObjectUrl = URL.createObjectURL(file);
-
     audioPreview.src = audioObjectUrl;
     audioPreview.style.display = 'block';
 
@@ -454,12 +519,34 @@
 
     try {
       audioData = await dataUrl(file);
-      setStatus('Песента е готова.');
 
+      audioDuration = await new Promise((resolve, reject) => {
+        const probe = new Audio();
+        probe.preload = 'metadata';
+        probe.onloadedmetadata = () => resolve(probe.duration);
+        probe.onerror = () => reject(
+          new Error('Не успях да проверя продължителността на аудиото.')
+        );
+        probe.src = audioObjectUrl;
+      });
+
+      if (!Number.isFinite(audioDuration) || audioDuration <= 0) {
+        throw new Error('Невалидна продължителност на аудиото.');
+      }
+
+      if (provider() === 'sync' && audioDuration > 15) {
+        setStatus(
+          `Аудиото е ${audioDuration.toFixed(1)} секунди. ` +
+          'Sync Labs приема максимум 15 секунди.'
+        );
+      } else {
+        setStatus(
+          `Песента е готова · ${audioDuration.toFixed(1)} секунди.`
+        );
+      }
     } catch (error) {
-      setStatus(
-        error.message || 'Не успях да прочета аудиофайла.'
-      );
+      audioData = null;
+      setStatus(error.message || 'Не успях да прочета аудиофайла.');
     }
 
     updateButton();
@@ -467,7 +554,9 @@
 
   consent.addEventListener('change', updateButton);
 
-  async function poll(requestId, signal) {
+  costConfirm.addEventListener('change', updateButton);
+
+  async function poll(requestId, selectedProvider, signal) {
     const started = Date.now();
     const timeoutMs = 25 * 60 * 1000;
 
@@ -479,18 +568,25 @@
         );
       }
 
+      const suffix =
+        `?id=${encodeURIComponent(requestId)}` +
+        `&provider=${encodeURIComponent(selectedProvider)}`;
+
       const result = await api(
-        `/api/lipsync/status?id=${encodeURIComponent(requestId)}`,
+        `/api/lipsync/status${suffix}`,
         { signal }
       );
 
       const state = String(result.status || '').toUpperCase();
 
-      if (state === 'COMPLETED') {
+      if (
+        state === 'COMPLETED' ||
+        state === 'SUCCEEDED'
+      ) {
         setStatus('Генерирането приключи. Подготвям видеото…');
 
         const output = await api(
-          `/api/lipsync/result?id=${encodeURIComponent(requestId)}`,
+          `/api/lipsync/result${suffix}`,
           { signal }
         );
 
@@ -501,36 +597,30 @@
         video.src = output.video_url;
 
         download.href =
-          `/api/lipsync/download?id=${encodeURIComponent(requestId)}`;
+          `/api/lipsync/download${suffix}`;
 
         resultBox.style.display = 'flex';
 
-        setStatus(
-          'Готово! Можеш да гледаш и изтеглиш видеото.'
-        );
-
+        setStatus('Готово! Можеш да гледаш и изтеглиш видеото.');
         return;
       }
 
-      if (state === 'FAILED') {
-        const details = Array.isArray(result.logs)
-          ? result.logs
-              .map(item => item.message)
-              .filter(Boolean)
-              .join('\n')
-          : '';
-
+      if (
+        state === 'FAILED' ||
+        state === 'REJECTED' ||
+        state === 'CANCELED' ||
+        state === 'CANCELLED'
+      ) {
         throw new Error(
           result.error ||
-          details ||
-          'AI генерирането не успя. Опитай с друга снимка или песен.'
+          'AI генерирането не успя. Провери файловете и опитай отново.'
         );
       }
 
       setStatus(
         state === 'IN_PROGRESS'
           ? 'AI обработва снимката и песента…'
-          : 'Заявката е в опашката. Изчаквам свободен AI ресурс…'
+          : 'Заявката е приета. Изчаквам AI обработката…'
       );
 
       await delay(4000, signal);
@@ -539,6 +629,75 @@
     throw new Error(
       'Обработката отне твърде дълго. Провери отново след малко.'
     );
+  }
+
+  async function startPolling(submitted, selectedProvider) {
+    if (!submitted.request_id) {
+      throw new Error('Не получих номер на заявката.');
+    }
+
+    setStatus('Заявката е приета. Стартира AI обработката…');
+
+    await poll(
+      submitted.request_id,
+      selectedProvider,
+      pollController.signal
+    );
+  }
+
+  async function getSyncEstimate() {
+    if (audioDuration > 15) {
+      throw new Error(
+        'Sync Labs приема максимум 15 секунди аудио.'
+      );
+    }
+
+    setStatus('Проверявам продължителността и цената…');
+
+    const estimate = await api('/api/lipsync/estimate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        provider: 'sync',
+        image_data: imageData,
+        audio_data: audioData
+      })
+    });
+
+    if (!estimate.estimate_id) {
+      throw new Error('Не получих оценка от Sync Labs.');
+    }
+
+    estimateId = estimate.estimate_id;
+    idempotencyKey = (
+      typeof crypto !== 'undefined' && crypto.randomUUID
+    ) ? crypto.randomUUID() :
+      'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => {
+        const r = Math.random() * 16 | 0;
+        return (c === 'x' ? r : (r & 3 | 8)).toString(16);
+      });
+
+    const price = estimate.estimated_cost;
+
+    if (typeof price !== 'number' || !Number.isFinite(price)) {
+      resetQuote();
+      throw new Error(
+        'Sync Labs не върна ясна цена. Генериране няма да започне.'
+      );
+    }
+
+    quoteText.textContent =
+      `Продължителност: ${estimate.duration} сек.\n` +
+      `Предварителна цена: $${price.toFixed(4)} USD\n` +
+      `Кредити: ${estimate.estimated_credits ?? 'не са посочени'}\n\n` +
+      'Това е предварителна оценка. Провери и условията в Sync Labs. ' +
+      'Натискането на следващия бутон ще изпрати платена заявка.';
+
+    quoteBox.style.display = 'block';
+    costConfirm.checked = false;
+    confirmGenerate.disabled = true;
+
+    setStatus('Оценката е готова. Генерирането още НЕ е започнало.');
   }
 
   generate.addEventListener('click', async () => {
@@ -551,66 +710,113 @@
       return;
     }
 
+    if (provider() === 'sync') {
+      generate.disabled = true;
+
+      try {
+        await getSyncEstimate();
+      } catch (error) {
+        setStatus(`Неуспешна проверка: ${error.message}`);
+      }
+
+      updateButton();
+      return;
+    }
+
+    // fal.ai: existing behavior, separate from Sync Labs.
     busy = true;
     pollController = new AbortController();
-
     updateButton();
-
     resultBox.style.display = 'none';
 
     video.pause();
     video.removeAttribute('src');
     video.load();
-
     download.removeAttribute('href');
 
-    setStatus(
-      'Изпращам снимката и песента към AI услугата…'
-    );
+    setStatus('Изпращам заявката към fal.ai…');
 
     try {
       const submitted = await api('/api/lipsync', {
         method: 'POST',
-
-        headers: {
-          'Content-Type': 'application/json'
-        },
-
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          provider: 'fal',
           image_data: imageData,
           audio_data: audioData
         }),
-
         signal: pollController.signal
       });
 
-      if (!submitted.request_id) {
-        throw new Error(
-          'Не получих номер на заявката от AI услугата.'
-        );
-      }
-
-      setStatus(
-        'Заявката е приета. Стартира AI генерирането…'
-      );
-
-      await poll(
-        submitted.request_id,
-        pollController.signal
-      );
+      await startPolling(submitted, 'fal');
 
     } catch (error) {
       if (error.name === 'AbortError') {
         setStatus(
-          'Спряно е изчакването. Вече изпратената AI заявка ' +
+          'Спряно е изчакването. Вече изпратената заявка ' +
           'може да продължи и да бъде таксувана.'
         );
       } else {
-        setStatus(
-          `Неуспешно генериране: ${error.message}`
-        );
+        setStatus(`Неуспешно генериране: ${error.message}`);
       }
+    } finally {
+      busy = false;
+      pollController = null;
+      updateButton();
+    }
+  });
 
+  confirmGenerate.addEventListener('click', async () => {
+    if (
+      busy ||
+      !estimateId ||
+      !idempotencyKey ||
+      !costConfirm.checked ||
+      !imageData ||
+      !audioData ||
+      !consent.checked
+    ) {
+      return;
+    }
+
+    busy = true;
+    pollController = new AbortController();
+    updateButton();
+
+    resultBox.style.display = 'none';
+    video.pause();
+    video.removeAttribute('src');
+    video.load();
+    download.removeAttribute('href');
+
+    setStatus('Изпращам потвърдената заявка към Sync Labs…');
+
+    try {
+      const submitted = await api('/api/lipsync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          provider: 'sync',
+          image_data: imageData,
+          audio_data: audioData,
+          estimate_id: estimateId,
+          idempotency_key: idempotencyKey,
+          cost_confirmed: true
+        }),
+        signal: pollController.signal
+      });
+
+      await startPolling(submitted, 'sync');
+
+    } catch (error) {
+      if (error.name === 'AbortError') {
+        setStatus(
+          'Спряно е изчакването. Вече изпратената заявка ' +
+          'може да продължи и да бъде таксувана.'
+        );
+      } else {
+        setStatus(`Sync Labs: ${error.message}`);
+      }
     } finally {
       busy = false;
       pollController = null;
@@ -652,18 +858,33 @@
 
   api('/api/health')
     .then(health => {
-      if (!health.fal_configured) {
-        setStatus(
-          'Сървърът е открит, но липсва FAL_KEY. ' +
-          'Настрой ключа в Render, за да генерираш видео.'
-        );
+      const messages = [];
+
+      if (health.fal_configured) {
+        messages.push('fal.ai е конфигуриран.');
+      } else {
+        messages.push('Липсва FAL_KEY.');
       }
+
+      if (health.sync_configured) {
+        messages.push('Sync Labs е конфигуриран.');
+      } else {
+        messages.push('Липсва SYNC_API_KEY.');
+        providerSelect.querySelector(
+          'option[value="sync"]'
+        ).disabled = true;
+      }
+
+      providerInfo.textContent = messages.join(' ');
+      setStatus('Сървърът е открит. Избери доставчик и файлове.');
+      updateButton();
     })
     .catch(() => {
       setStatus(
-        'Не откривам Lip-Sync сървъра. Провери дали приложението ' +
-        'се отваря през Render и дали lipsync_server.py работи.'
+        'Не откривам Lip-Sync сървъра. Провери Render ' +
+        'и дали lipsync_server.py работи.'
       );
     });
 
+  updateProviderInfo();
 })();
