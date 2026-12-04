@@ -1,10 +1,12 @@
-
 /* AI Lip-Sync Studio for Бот: Sync Labs ONLY */
 (() => {
   'use strict';
 
   const API = '';
   const MAX_DURATION = 15;
+  const DB_NAME = 'bot_media_db_v1';
+  const DB_VERSION = 1;
+  const STORE_NAME = 'videos';
   const $ = (s, r = document) => r.querySelector(s);
 
   const make = (tag, attrs = {}, html = '') => {
@@ -26,6 +28,87 @@
 
   if (!tabBar || !studio || !clipPanel) return;
   if ($('#p-lipsync') || tabBar.querySelector('[data-t="lipsync"]')) return;
+
+  function openMediaDb() {
+    return new Promise((resolve, reject) => {
+      if (!('indexedDB' in window)) {
+        reject(new Error('IndexedDB не се поддържа.'));
+        return;
+      }
+
+      const req = indexedDB.open(DB_NAME, DB_VERSION);
+
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(STORE_NAME)) {
+          const store = db.createObjectStore(STORE_NAME, {
+            keyPath: 'id',
+            autoIncrement: true
+          });
+          store.createIndex('source', 'source', { unique: false });
+          store.createIndex('createdAt', 'createdAt', { unique: false });
+        }
+      };
+
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error || new Error('Грешка при отваряне на базата.'));
+    });
+  }
+
+  async function saveHistoryRecord(record) {
+    const db = await openMediaDb();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      const store = tx.objectStore(STORE_NAME);
+      const req = store.add(record);
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+      tx.oncomplete = () => db.close();
+    });
+  }
+
+  async function listHistoryBySource(source) {
+    const db = await openMediaDb();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readonly');
+      const store = tx.objectStore(STORE_NAME);
+      const idx = store.index('source');
+      const req = idx.getAll(source);
+      req.onsuccess = () => {
+        const rows = (req.result || []).sort((a, b) => b.createdAt - a.createdAt);
+        resolve(rows);
+      };
+      req.onerror = () => reject(req.error);
+      tx.oncomplete = () => db.close();
+    });
+  }
+
+  async function deleteHistoryRecord(id) {
+    const db = await openMediaDb();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      const store = tx.objectStore(STORE_NAME);
+      const req = store.delete(id);
+      req.onsuccess = () => resolve();
+      req.onerror = () => reject(req.error);
+      tx.oncomplete = () => db.close();
+    });
+  }
+
+  async function clearHistoryBySource(source) {
+    const rows = await listHistoryBySource(source);
+    for (const row of rows) {
+      await deleteHistoryRecord(row.id);
+    }
+  }
+
+  window.BotMediaStore = {
+    openMediaDb,
+    saveHistoryRecord,
+    listHistoryBySource,
+    deleteHistoryRecord,
+    clearHistoryBySource
+  };
 
   const css = make('style');
 
@@ -168,6 +251,45 @@
       font-size:13px;
       color:#ddd
     }
+    #p-lipsync .ls-hist-head {
+      display:flex;
+      align-items:center;
+      justify-content:space-between;
+      gap:8px
+    }
+    #p-lipsync .ls-small-btn {
+      border:1px solid #4d4d4d;
+      background:#343434;
+      color:#fff;
+      border-radius:8px;
+      padding:6px 10px;
+      font:inherit;
+      font-size:12px;
+      cursor:pointer
+    }
+    #p-lipsync .ls-hist-list {
+      display:flex;
+      flex-direction:column;
+      gap:8px
+    }
+    #p-lipsync .ls-hist-item {
+      background:#202020;
+      border:1px solid #363636;
+      border-radius:10px;
+      padding:10px;
+      display:flex;
+      flex-direction:column;
+      gap:6px
+    }
+    #p-lipsync .ls-hist-meta {
+      font-size:12px;
+      color:#bbb
+    }
+    #p-lipsync .ls-hist-actions {
+      display:flex;
+      gap:8px;
+      flex-wrap:wrap
+    }
   `;
 
   document.head.appendChild(css);
@@ -303,6 +425,15 @@
         ⬇️ Изтегли готовото видео
       </a>
     </div>
+
+    <div class="ls-card" id="ls-history-card">
+      <div class="ls-hist-head">
+        <div class="ls-title">История на Lip-Sync клиповете</div>
+        <button class="ls-small-btn" id="ls-clear-history" type="button">Изчисти</button>
+      </div>
+      <div class="ls-muted">Клиповете се пазят локално в браузъра за преглед и изтегляне.</div>
+      <div class="ls-hist-list" id="ls-history-list"></div>
+    </div>
   `;
 
   clipPanel.insertAdjacentElement('afterend', panel);
@@ -325,6 +456,8 @@
   const costConfirm = $('#ls-cost-confirm');
   const confirmGenerate = $('#ls-confirm-generate');
   const costInfo = $('#ls-cost');
+  const historyList = $('#ls-history-list');
+  const clearHistoryBtn = $('#ls-clear-history');
 
   const trimBox = $('#ls-trim');
   const startSlider = $('#ls-start');
@@ -346,9 +479,128 @@
   let idempotencyKey = null;
   let audioProcessing = false;
   let audioVersion = 0;
+  let activeResultUrl = null;
+  let activeHistoryUrls = [];
 
   function setStatus(message) {
     status.textContent = message;
+  }
+
+  function revokeHistoryUrls() {
+    activeHistoryUrls.forEach(u => URL.revokeObjectURL(u));
+    activeHistoryUrls = [];
+  }
+
+  async function renderLipsyncHistory() {
+    revokeHistoryUrls();
+    historyList.innerHTML = '';
+
+    let items = [];
+    try {
+      items = await listHistoryBySource('lipsync');
+    } catch {
+      historyList.innerHTML = '<div class="ls-muted">Няма достъп до историята.</div>';
+      return;
+    }
+
+    if (!items.length) {
+      historyList.innerHTML = '<div class="ls-muted">Все още няма запазени Lip-Sync клипове.</div>';
+      return;
+    }
+
+    items.forEach(item => {
+      const row = make('div', { class: 'ls-hist-item' });
+      const dateStr = new Date(item.createdAt).toLocaleString('bg-BG');
+      const durStr = item.duration ? `${Number(item.duration).toFixed(1)} сек.` : '';
+      const startStr = typeof item.start === 'number' ? `от ${item.start.toFixed(1)} сек.` : '';
+      const metaText = [dateStr, durStr, startStr].filter(Boolean).join(' · ');
+
+      const meta = make('div', { class: 'ls-hist-meta', text: metaText });
+      const actions = make('div', { class: 'ls-hist-actions' });
+
+      let playUrl = item.remoteUrl || '';
+      if (item.blob instanceof Blob) {
+        playUrl = URL.createObjectURL(item.blob);
+        activeHistoryUrls.push(playUrl);
+      }
+
+      if (playUrl) {
+        const playBtn = make('button', {
+          type: 'button',
+          class: 'ls-small-btn',
+          text: '▶ Пусни'
+        });
+        playBtn.onclick = () => {
+          video.src = playUrl;
+          download.href = playUrl;
+          download.download = `lipsync-${item.id}.mp4`;
+          resultBox.style.display = 'flex';
+          video.play().catch(() => {});
+        };
+        actions.appendChild(playBtn);
+
+        const dlLink = make('a', {
+          class: 'ls-small-btn',
+          href: playUrl,
+          download: `lipsync-${item.id}.mp4`,
+          text: '⬇️ Свали'
+        });
+        dlLink.style.textDecoration = 'none';
+        actions.appendChild(dlLink);
+      }
+
+      const delBtn = make('button', {
+        type: 'button',
+        class: 'ls-small-btn',
+        text: '🗑️ Изтрий'
+      });
+      delBtn.onclick = async () => {
+        await deleteHistoryRecord(item.id);
+        renderLipsyncHistory();
+      };
+      actions.appendChild(delBtn);
+
+      row.append(meta, actions);
+      historyList.appendChild(row);
+    });
+  }
+
+  clearHistoryBtn.addEventListener('click', async () => {
+    if (!confirm('Да изтрия ли историята на Lip-Sync клиповете?')) return;
+    await clearHistoryBySource('lipsync');
+    renderLipsyncHistory();
+  });
+
+  async function saveLipsyncClip(videoUrl, downloadUrl) {
+    let blob = null;
+    const targets = [downloadUrl, videoUrl].filter(Boolean);
+
+    for (const target of targets) {
+      try {
+        const res = await fetch(target);
+        if (res.ok) {
+          const b = await res.blob();
+          if (b && b.size > 0) {
+            blob = b;
+            break;
+          }
+        }
+      } catch {
+        // Fallback to remote URL if CORS blocks blob fetch
+      }
+    }
+
+    await saveHistoryRecord({
+      source: 'lipsync',
+      createdAt: Date.now(),
+      duration: audioDuration,
+      start: selectedStart,
+      remoteUrl: videoUrl,
+      blob
+    });
+
+    await renderLipsyncHistory();
+    return blob;
   }
 
   function updateButton() {
@@ -382,20 +634,6 @@
     quoteBox.style.display = 'none';
     costConfirm.checked = false;
     confirmGenerate.disabled = true;
-  }
-
-  function dataUrl(file) {
-    return new Promise((resolve, reject) => {
-      const reader = new FileReader();
-
-      reader.onload = () => resolve(reader.result);
-
-      reader.onerror = () => reject(
-        new Error('Не успях да прочета аудиофайла.')
-      );
-
-      reader.readAsDataURL(file);
-    });
   }
 
   function blobDataUrl(blob) {
@@ -922,7 +1160,7 @@
         state === 'COMPLETED' ||
         state === 'SUCCEEDED'
       ) {
-        setStatus('Генерирането приключи. Подготвям видеото…');
+        setStatus('Генерирането приключи. Запазвам в историята…');
 
         const output = await api(
           `/api/lipsync/result${suffix}`,
@@ -933,15 +1171,28 @@
           throw new Error('Услугата не върна видео файл.');
         }
 
-        video.src = output.video_url;
+        const dlUrl = `/api/lipsync/download${suffix}`;
+        const savedBlob = await saveLipsyncClip(output.video_url, dlUrl);
 
-        download.href =
-          `/api/lipsync/download${suffix}`;
+        if (activeResultUrl) {
+          URL.revokeObjectURL(activeResultUrl);
+          activeResultUrl = null;
+        }
+
+        if (savedBlob) {
+          activeResultUrl = URL.createObjectURL(savedBlob);
+          video.src = activeResultUrl;
+          download.href = activeResultUrl;
+          download.download = `lipsync-${requestId}.mp4`;
+        } else {
+          video.src = output.video_url;
+          download.href = dlUrl;
+        }
 
         resultBox.style.display = 'flex';
 
         setStatus(
-          'Готово! Можеш да гледаш и изтеглиш видеото.'
+          'Готово! Видеото е запазено в историята и готово за изтегляне.'
         );
 
         return;
@@ -1194,6 +1445,7 @@
     if (canvas) canvas.style.display = 'none';
     if (videoArea) videoArea.style.display = 'none';
 
+    renderLipsyncHistory();
     setStatus('Избери снимка и песен, за да започнеш.');
   });
 
@@ -1248,5 +1500,6 @@
       updateButton();
     });
 
+  renderLipsyncHistory();
   updateProviderInfo();
 })();
