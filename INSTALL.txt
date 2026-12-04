@@ -1,0 +1,30 @@
+БОТ – AI LIP-SYNC STUDIO (вертикално 9:16)
+
+СЪДЪРЖАНИЕ
+- lipsync.js: добавя раздел 🎤 Lip-Sync към съществуващото студио.
+- lipsync_server.py: защитен Python backend proxy към fal.ai.
+
+1) Поставете lipsync.js и lipsync_server.py в същата папка, където е index.html.
+2) В index.html намерете последните редове:
+     </script><script src="extras.js"></script>
+   и ги заменете с:
+     </script><script src="lipsync.js"></script><script src="extras.js"></script>
+   Ако нямате extras.js, оставете само:
+     </script><script src="lipsync.js"></script>
+3) Създайте API ключ във fal.ai и задайте FAL_KEY като променлива на средата на СЪРВЪРА.
+   Linux/macOS:
+     export FAL_KEY="ТВОЯТ_FAL_KEY"
+     python3 lipsync_server.py
+   Windows PowerShell:
+     $env:FAL_KEY="ТВОЯТ_FAL_KEY"
+     py lipsync_server.py
+4) Поставете/копирайте index.html, lipsync.js и останалите файлове на приложението в папката на сървъра.
+   Отворете приложението през http://адрес-на-сървъра:8080/ (не чрез file://).
+
+ВАЖНО
+- Никога не поставяйте FAL_KEY в HTML, JavaScript, APK или LocalStorage.
+- За публично ползване разположете Python backend зад HTTPS и настройте HOST=0.0.0.0.
+- Ключът и разходите за генериране са на собственика на fal.ai акаунта. Настройте лимит/наблюдение на разходите.
+- Моделът е fal-ai/sync-lipsync/v3/image-to-video (Sync-3). Приема една снимка и аудио, връща MP4 видео. Входната снимка се кадрира автоматично до 720x1280 (9:16).
+- Използвайте снимки и аудио, за които имате права и съгласие.
+- Този пакет е добавка към HTML кода; не заменя останалите функции на приложението.
