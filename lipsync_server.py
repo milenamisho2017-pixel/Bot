@@ -1,6 +1,5 @@
-
 #!/usr/bin/env python3
-"""Backend for Bot Lip-Sync Studio: Sync Labs test mode."""
+"""Bot Lip-Sync Studio — Sync Labs only, persistent history."""
 
 import base64
 import hashlib
@@ -9,14 +8,17 @@ import mimetypes
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
-import sys
 import tempfile
+import threading
 import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
 import wave
+
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -33,10 +35,27 @@ MAX_IMAGE = 8 * 1024 * 1024
 MAX_AUDIO = 18 * 1024 * 1024
 MAX_SYNC_DURATION = 15.0
 
-SYNC_QUOTES = {}
-SYNC_JOBS = {}
+DATA_DIR = Path(
+    os.environ.get(
+        "DATA_DIR",
+        "/var/data" if Path("/var/data").exists()
+        else str(ROOT / "data")
+    )
+)
 
-IMAGE_TYPES = {"image/jpeg"}
+VIDEOS_DIR = DATA_DIR / "lipsync_videos"
+DB_PATH = DATA_DIR / "lipsync_history.db"
+
+DATA_DIR.mkdir(parents=True, exist_ok=True)
+VIDEOS_DIR.mkdir(parents=True, exist_ok=True)
+
+DB_LOCK = threading.RLock()
+
+IMAGE_TYPES = {
+    "image/jpeg",
+    "image/png",
+    "image/webp"
+}
 
 AUDIO_TYPES = {
     "audio/mpeg",
@@ -49,616 +68,1615 @@ AUDIO_TYPES = {
     "audio/ogg",
     "audio/opus",
     "audio/x-m4a",
-    "audio/m4a",
+    "audio/m4a"
+}
+
+TERMINAL = {
+    "COMPLETED",
+    "NO_OP",
+    "FAILED",
+    "REJECTED"
 }
 
 
 class APIError(Exception):
-    def __init__(self, message, status=502):
+
+    def __init__(self, message, status=400, details=None):
         super().__init__(message)
         self.status = status
+        self.details = details
 
 
-def json_request(url, method="GET", payload=None, headers=None, timeout=180):
-    data = None
-    request_headers = {
-        "Accept": "application/json",
-        "User-Agent": "Bot-LipSync-Studio/2.0",
-    }
+def now_iso():
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def db():
+
+    conn = sqlite3.connect(DB_PATH, timeout=30)
+    conn.row_factory = sqlite3.Row
+
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA foreign_keys=ON")
+
+    return conn
+
+
+def init_db():
+
+    with DB_LOCK, db() as con:
+
+        con.execute("""
+        CREATE TABLE IF NOT EXISTS lipsync_history (
+
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+
+            request_id TEXT UNIQUE NOT NULL,
+
+            idempotency_key TEXT,
+
+            created_at TEXT NOT NULL,
+
+            updated_at TEXT NOT NULL,
+
+            status TEXT NOT NULL,
+
+            stage TEXT,
+
+            progress REAL,
+
+            audio_name TEXT,
+
+            image_name TEXT,
+
+            audio_duration REAL,
+
+            video_path TEXT,
+
+            video_url TEXT,
+
+            error TEXT,
+
+            provider_id TEXT NOT NULL
+
+        )
+        """)
+
+        con.execute("""
+        CREATE TABLE IF NOT EXISTS lipsync_quotes (
+
+            quote_id TEXT PRIMARY KEY,
+
+            created_at TEXT NOT NULL,
+
+            fingerprint TEXT NOT NULL,
+
+            duration REAL NOT NULL,
+
+            estimate_json TEXT NOT NULL,
+
+            used INTEGER NOT NULL DEFAULT 0
+
+        )
+        """)
+
+        con.execute("""
+        CREATE INDEX IF NOT EXISTS idx_history_created
+        ON lipsync_history(created_at DESC)
+        """)
+
+        con.execute("""
+        CREATE INDEX IF NOT EXISTS idx_history_idempotency
+        ON lipsync_history(idempotency_key)
+        """)
+
+
+def json_request(
+    method,
+    url,
+    payload=None,
+    headers=None,
+    raw=None,
+    timeout=90
+):
+
+    h = dict(headers or {})
+    data = raw
 
     if payload is not None:
-        data = json.dumps(payload).encode("utf-8")
-        request_headers["Content-Type"] = "application/json"
 
-    if headers:
-        request_headers.update(headers)
+        data = json.dumps(payload).encode("utf-8")
+        h.setdefault("Content-Type", "application/json")
 
     req = urllib.request.Request(
-        url, data=data, method=method, headers=request_headers
+        url,
+        data=data,
+        headers=h,
+        method=method
     )
 
     try:
+
         with urllib.request.urlopen(req, timeout=timeout) as response:
-            raw = response.read()
 
-        if not raw:
-            return {}
+            body = response.read()
 
-        try:
-            return json.loads(raw.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError):
-            raise APIError("Външната услуга върна невалиден JSON.")
+            if not body:
+                return {}
+
+            try:
+                return json.loads(body.decode("utf-8"))
+            except Exception:
+                return {
+                    "raw": body.decode("utf-8", "replace")
+                }
 
     except urllib.error.HTTPError as exc:
-        detail = exc.read(4000).decode("utf-8", "replace")
-        try:
-            parsed = json.loads(detail)
-            if isinstance(parsed, dict):
-                detail = (
-                    parsed.get("message")
-                    or parsed.get("detail")
-                    or parsed.get("error")
-                    or detail
-                )
-        except (json.JSONDecodeError, UnicodeDecodeError):
-            pass
 
-        raise APIError(
-            f"Външната услуга върна HTTP {exc.code}: {str(detail)[:700]}",
-            exc.code,
+        body = exc.read().decode("utf-8", "replace")
+
+        try:
+            detail = json.loads(body)
+        except Exception:
+            detail = {"message": body[:2000]}
+
+        message = (
+            detail.get("message")
+            or detail.get("error")
+            or detail.get("detail")
+            or f"HTTP {exc.code}"
         )
 
+        raise APIError(str(message), exc.code, detail)
+
     except urllib.error.URLError as exc:
-        raise APIError("Няма връзка с външната услуга: " + str(exc.reason))
 
-    except TimeoutError:
-        raise APIError("Връзката изтече по време на изчакване.")
+        raise APIError(
+            f"Мрежова грешка: {exc}",
+            502
+        )
 
 
-def sync_request(url, method="GET", payload=None, extra_headers=None, timeout=180):
+def sync_request(
+    method,
+    path,
+    payload=None,
+    raw=None,
+    headers=None,
+    timeout=90
+):
+
     if not SYNC_API_KEY:
-        raise APIError("На сървъра не е зададен SYNC_API_KEY.", 503)
 
-    headers = {"x-api-key": SYNC_API_KEY}
-    if extra_headers:
-        headers.update(extra_headers)
+        raise APIError(
+            "Липсва SYNC_API_KEY в настройките на сървъра.",
+            500
+        )
+
+    h = {
+        "x-api-key": SYNC_API_KEY
+    }
+
+    h.update(headers or {})
 
     return json_request(
-        url, method, payload, headers=headers, timeout=timeout
+        method,
+        SYNC_BASE + path,
+        payload=payload,
+        raw=raw,
+        headers=h,
+        timeout=timeout
     )
 
 
-def decode_data_uri(value, allowed_types, max_bytes):
-    if not isinstance(value, str) or not value.startswith("data:") or "," not in value:
-        raise ValueError("Липсва валиден файл.")
+def decode_data_uri(
+    value,
+    allowed_types,
+    max_size,
+    label
+):
 
-    header, encoded = value.split(",", 1)
-    match = re.fullmatch(r"data:([^;]+);base64", header, re.IGNORECASE)
+    if not isinstance(value, str) or not value:
+        raise APIError(f"Липсва файл: {label}.")
 
-    if not match or match.group(1).lower() not in allowed_types:
-        raise ValueError("Неподдържан файлов формат.")
+    match = re.match(
+        r"^data:([^;,]+);base64,(.+)$",
+        value,
+        re.S
+    )
 
-    if len(encoded) > (max_bytes * 4 // 3 + 16):
-        raise ValueError("Файлът е твърде голям.")
-
-    try:
-        raw = base64.b64decode(encoded, validate=True)
-    except (ValueError, base64.binascii.Error):
-        raise ValueError("Файлът е повреден или не е валиден Base64.")
-
-    if not raw:
-        raise ValueError("Файлът е празен.")
-
-    if len(raw) > max_bytes:
-        raise ValueError("Файлът е твърде голям.")
-
-    return match.group(1).lower(), raw
-
-
-def audio_duration_seconds(content_type, raw):
-    """Measure audio duration without trusting browser-reported duration."""
-
-    if content_type in {
-        "audio/wav", "audio/wave", "audio/x-wav"
-    }:
-        try:
-            import io
-            with wave.open(io.BytesIO(raw), "rb") as wav:
-                rate = wav.getframerate()
-                frames = wav.getnframes()
-                if rate <= 0:
-                    raise ValueError("Невалидна честота на WAV файла.")
-                return frames / float(rate)
-        except Exception as exc:
-            raise ValueError("Не мога да прочета WAV файла: " + str(exc))
-
-    ffprobe = shutil.which("ffprobe")
-    if not ffprobe:
-        raise ValueError(
-            "Сървърът няма ffprobe и не може да провери продължителността "
-            "на този аудио формат. Използвай WAV."
+    if not match:
+        raise APIError(
+            f"Невалиден формат на {label}."
         )
 
-    extensions = {
-        "audio/mpeg": ".mp3",
-        "audio/mp3": ".mp3",
-        "audio/mp4": ".m4a",
-        "audio/x-m4a": ".m4a",
-        "audio/m4a": ".m4a",
-        "audio/aac": ".aac",
-        "audio/ogg": ".ogg",
-        "audio/opus": ".opus",
-    }
-    suffix = extensions.get(content_type, ".audio")
+    mime = match.group(1).lower().strip()
+
+    if mime not in allowed_types:
+        raise APIError(
+            f"Неподдържан формат за {label}: {mime}."
+        )
 
     try:
-        with tempfile.NamedTemporaryFile(suffix=suffix) as tmp:
-            tmp.write(raw)
-            tmp.flush()
+        data = base64.b64decode(
+            match.group(2),
+            validate=True
+        )
+    except Exception:
+        raise APIError(
+            f"Невалидни base64 данни за {label}."
+        )
+
+    if not data:
+        raise APIError(f"{label} е празен.")
+
+    if len(data) > max_size:
+        raise APIError(f"{label} е твърде голям.")
+
+    return data, mime
+
+
+def audio_duration_seconds(data, mime):
+
+    suffix = mimetypes.guess_extension(mime) or ".audio"
+
+    with tempfile.NamedTemporaryFile(
+        suffix=suffix,
+        delete=False
+    ) as tmp:
+
+        tmp.write(data)
+        name = tmp.name
+
+    try:
+
+        if mime in {
+            "audio/wav",
+            "audio/wave",
+            "audio/x-wav"
+        }:
+
+            try:
+
+                with wave.open(name, "rb") as wav:
+
+                    return (
+                        wav.getnframes()
+                        / float(wav.getframerate())
+                    )
+
+            except Exception:
+                pass
+
+        try:
 
             result = subprocess.run(
                 [
-                    ffprobe,
-                    "-v", "error",
-                    "-show_entries", "format=duration",
-                    "-of", "default=noprint_wrappers=1:nokey=1",
-                    tmp.name,
+                    "ffprobe",
+                    "-v",
+                    "error",
+                    "-show_entries",
+                    "format=duration",
+                    "-of",
+                    "default=noprint_wrappers=1:nokey=1",
+                    name
                 ],
                 capture_output=True,
                 text=True,
-                timeout=20,
+                timeout=15
             )
 
-        if result.returncode != 0:
-            raise ValueError("ffprobe не успя да прочете аудиото.")
+            if result.returncode == 0:
 
-        duration = float(result.stdout.strip())
-        if duration <= 0:
-            raise ValueError("Невалидна продължителност на аудиото.")
+                return float(
+                    result.stdout.strip()
+                )
 
-        return duration
+        except Exception:
+            pass
 
-    except ValueError:
-        raise
-    except Exception as exc:
-        raise ValueError("Неуспешна проверка на аудиото: " + str(exc))
+        raise APIError(
+            "Не успях да определя продължителността "
+            "на аудиото. Провери дали ffprobe е инсталиран."
+        )
+
+    finally:
+
+        try:
+            os.unlink(name)
+        except OSError:
+            pass
 
 
-def sync_upload(raw, content_type, asset_type, filename):
-    """Upload bytes using Sync's signed URL."""
+def sync_upload(data, mime, filename, asset_type):
 
-    info = sync_request(
-        SYNC_BASE + "/assets/upload",
+    presign = sync_request(
         "POST",
+        "/assets/upload",
         {
             "fileName": filename,
-            "contentType": content_type,
-            "size": len(raw),
-        },
+            "contentType": mime,
+            "size": len(data)
+        }
     )
 
-    upload_url = info.get("uploadUrl")
-    public_url = info.get("url")
+    upload_url = presign.get("uploadUrl")
+    canonical_url = presign.get("url")
 
-    if not isinstance(upload_url, str) or not isinstance(public_url, str):
-        raise APIError("Sync Labs не върна адрес за качване.")
+    if not upload_url or not canonical_url:
 
-    parsed = urllib.parse.urlparse(upload_url)
-    if parsed.scheme != "https" or not parsed.hostname:
-        raise APIError("Sync Labs върна невалиден адрес за качване.")
+        raise APIError(
+            "Sync Labs не върна адрес за качване.",
+            502,
+            presign
+        )
 
-    req = urllib.request.Request(
+    json_request(
+        "PUT",
         upload_url,
-        data=raw,
-        method="PUT",
-        headers={"Content-Type": content_type},
+        raw=data,
+        headers={
+            "Content-Type": mime
+        },
+        timeout=180
     )
 
-    try:
-        with urllib.request.urlopen(req, timeout=180) as response:
-            response.read(1000)
-    except Exception as exc:
-        raise APIError("Качването към Sync Labs не успя: " + str(exc))
-
-    registered = sync_request(
-        SYNC_BASE + "/assets",
+    asset = sync_request(
         "POST",
-        {"url": public_url, "type": asset_type},
+        "/assets",
+        {
+            "url": canonical_url,
+            "type": asset_type,
+            "name": filename
+        }
     )
 
-    asset_id = registered.get("id")
-    if not isinstance(asset_id, str) or not asset_id:
-        raise APIError("Sync Labs не върна ID на качения файл.")
+    asset_id = asset.get("id")
+
+    if not asset_id:
+
+        raise APIError(
+            "Sync Labs не върна asset ID.",
+            502,
+            asset
+        )
 
     return asset_id
 
 
 def sync_estimate(duration):
-    return sync_request(
-        SYNC_BASE + "/generations/estimate",
-        "POST",
-        {"model": "sync-3", "duration": duration},
-    )
 
-
-def sync_create(image_id, audio_id, idempotency_key):
     return sync_request(
-        SYNC_BASE + "/generate",
         "POST",
+        "/generations/estimate",
         {
             "model": "sync-3",
-            "input": [
-                {"type": "image", "assetId": image_id},
-                {"type": "audio", "assetId": audio_id},
-            ],
-            "options": {"sync_mode": "bounce"},
-        },
-        extra_headers={"Idempotency-Key": idempotency_key},
-        timeout=180,
+            "duration": duration
+        }
     )
 
 
-def sync_generation(generation_id):
-    safe_id = urllib.parse.quote(generation_id, safe="")
+def sync_create(
+    image_asset_id,
+    audio_asset_id,
+    idempotency_key
+):
+
+    payload = {
+
+        "model": "sync-3",
+
+        "input": [
+            {
+                "type": "image",
+                "assetId": image_asset_id
+            },
+            {
+                "type": "audio",
+                "assetId": audio_asset_id
+            }
+        ],
+
+        "options": {
+            "sync_mode": "bounce"
+        }
+    }
+
     return sync_request(
-        SYNC_BASE + "/generate/" + safe_id + "?wait=true&timeout=10",
+        "POST",
+        "/generate",
+        payload,
+        headers={
+            "Idempotency-Key": idempotency_key
+        },
+        timeout=120
+    )
+
+
+def sync_generation(provider_id):
+
+    return sync_request(
         "GET",
-        timeout=30,
+        f"/generate/{urllib.parse.quote(provider_id)}?include=progress",
+        timeout=30
     )
 
 
 def safe_video_url(url):
+
     if not isinstance(url, str):
-        return False
+        return None
+
     parsed = urllib.parse.urlparse(url)
-    return parsed.scheme == "https" and bool(parsed.hostname)
+
+    if parsed.scheme != "https" or not parsed.netloc:
+        return None
+
+    host = parsed.hostname or ""
+
+    if not (
+        host == "sync.so"
+        or host.endswith(".sync.so")
+    ):
+        return None
+
+    return url
+
+
+def download_video(url, request_id):
+
+    url = safe_video_url(url)
+
+    if not url:
+        raise APIError(
+            "Sync Labs върна невалиден адрес на видеото.",
+            502
+        )
+
+    target = VIDEOS_DIR / f"{request_id}.mp4"
+
+    fd, temp_path = tempfile.mkstemp(
+        prefix=f"{request_id}-",
+        suffix=".part",
+        dir=str(VIDEOS_DIR)
+    )
+
+    os.close(fd)
+
+    try:
+
+        req = urllib.request.Request(
+            url,
+            headers={
+                "User-Agent": "BotLipSync/3.0"
+            }
+        )
+
+        with urllib.request.urlopen(
+            req,
+            timeout=180
+        ) as response:
+
+            with open(temp_path, "wb") as out:
+                shutil.copyfileobj(response, out)
+
+        if os.path.getsize(temp_path) < 1000:
+
+            raise APIError(
+                "Изтегленото видео изглежда празно.",
+                502
+            )
+
+        os.replace(temp_path, target)
+
+        return str(target)
+
+    finally:
+
+        try:
+            if os.path.exists(temp_path):
+                os.unlink(temp_path)
+        except OSError:
+            pass
+
+
+def get_history_row(request_id):
+
+    with DB_LOCK, db() as con:
+
+        return con.execute(
+            """
+            SELECT *
+            FROM lipsync_history
+            WHERE request_id=?
+            """,
+            (request_id,)
+        ).fetchone()
+
+
+def update_job_from_provider(request_id, provider):
+
+    status = str(
+        provider.get("status") or "PENDING"
+    ).upper()
+
+    progress_obj = provider.get("progress") or {}
+
+    stage = progress_obj.get("stage")
+    percent = progress_obj.get("percent")
+
+    try:
+        percent = (
+            float(percent)
+            if percent is not None
+            else None
+        )
+    except (TypeError, ValueError):
+        percent = None
+
+    output_url = provider.get("outputUrl")
+    error = provider.get("error")
+
+    with DB_LOCK, db() as con:
+
+        row = con.execute(
+            """
+            SELECT *
+            FROM lipsync_history
+            WHERE request_id=?
+            """,
+            (request_id,)
+        ).fetchone()
+
+        if not row:
+            return None
+
+        con.execute(
+            """
+            UPDATE lipsync_history
+
+            SET status=?,
+                stage=?,
+                progress=?,
+                video_url=COALESCE(?, video_url),
+                error=?,
+                updated_at=?
+
+            WHERE request_id=?
+            """,
+            (
+                status,
+                stage,
+                percent,
+                output_url,
+                error,
+                now_iso(),
+                request_id
+            )
+        )
+
+        row = con.execute(
+            """
+            SELECT *
+            FROM lipsync_history
+            WHERE request_id=?
+            """,
+            (request_id,)
+        ).fetchone()
+
+    if (
+        status == "COMPLETED"
+        and output_url
+        and not row["video_path"]
+    ):
+
+        try:
+
+            local_path = download_video(
+                output_url,
+                request_id
+            )
+
+            with DB_LOCK, db() as con:
+
+                con.execute(
+                    """
+                    UPDATE lipsync_history
+                    SET video_path=?, updated_at=?
+                    WHERE request_id=?
+                    """,
+                    (
+                        local_path,
+                        now_iso(),
+                        request_id
+                    )
+                )
+
+            row = get_history_row(request_id)
+
+        except Exception as exc:
+
+            with DB_LOCK, db() as con:
+
+                con.execute(
+                    """
+                    UPDATE lipsync_history
+                    SET error=?, updated_at=?
+                    WHERE request_id=?
+                    """,
+                    (
+                        f"Видеото е готово, но локалното копие не се запази: {exc}",
+                        now_iso(),
+                        request_id
+                    )
+                )
+
+            row = get_history_row(request_id)
+
+    return row
+
+
+def row_dict(row):
+
+    if not row:
+        return None
+
+    video_exists = bool(
+        row["video_path"]
+        and Path(row["video_path"]).is_file()
+    )
+
+    return {
+
+        "id": row["request_id"],
+
+        "request_id": row["request_id"],
+
+        "created_at": row["created_at"],
+
+        "updated_at": row["updated_at"],
+
+        "status": row["status"],
+
+        "stage": row["stage"],
+
+        "progress": row["progress"],
+
+        "audio_name": row["audio_name"],
+
+        "image_name": row["image_name"],
+
+        "audio_duration": row["audio_duration"],
+
+        "has_video": (
+            video_exists
+            or bool(row["video_url"])
+        ),
+
+        "video_url": (
+            "/api/lipsync/history/video?id="
+            + urllib.parse.quote(row["request_id"])
+            if video_exists
+            else None
+        ),
+
+        "error": row["error"]
+    }
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "BotLipSync/2.0"
 
-    def send_json(self, code, obj):
-        raw = json.dumps(obj, ensure_ascii=False).encode("utf-8")
-        self.send_response(code)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(raw)))
-        self.send_header("Cache-Control", "no-store")
+    server_version = "BotLipSync/3.0"
+
+    def send_json(self, status, data):
+
+        body = json.dumps(
+            data,
+            ensure_ascii=False
+        ).encode("utf-8")
+
+        self.send_response(status)
+
+        self.send_header(
+            "Content-Type",
+            "application/json; charset=utf-8"
+        )
+
+        self.send_header(
+            "Content-Length",
+            str(len(body))
+        )
+
+        self.send_header(
+            "Cache-Control",
+            "no-store"
+        )
+
         self.end_headers()
-        self.wfile.write(raw)
+
+        self.wfile.write(body)
 
     def read_json_body(self):
+
         try:
-            size = int(self.headers.get("Content-Length", "0"))
+            length = int(
+                self.headers.get("Content-Length", "0")
+            )
         except ValueError:
-            raise ValueError("Невалиден размер на заявката.")
+            raise APIError("Невалиден Content-Length.")
 
-        if size <= 0 or size > MAX_BODY:
-            raise ValueError("Заявката е празна или надвишава 40 MB.")
+        if length <= 0 or length > MAX_BODY:
 
-        raw = self.rfile.read(size)
-        if len(raw) != size:
-            raise ValueError("Заявката не е получена изцяло.")
+            raise APIError(
+                "Невалиден или твърде голям размер на заявката.",
+                413
+            )
 
         try:
-            data = json.loads(raw.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError):
-            raise ValueError("Получените данни не са валиден JSON.")
 
-        if not isinstance(data, dict):
-            raise ValueError("Невалиден формат на заявката.")
+            return json.loads(
+                self.rfile.read(length).decode("utf-8")
+            )
 
-        return data
+        except Exception:
+
+            raise APIError("Невалидно JSON съдържание.")
+
+    def handle_error(self, exc):
+
+        if isinstance(exc, APIError):
+
+            self.send_json(
+                exc.status,
+                {
+                    "ok": False,
+                    "error": str(exc),
+                    "details": exc.details
+                }
+            )
+
+        else:
+
+            self.send_json(
+                500,
+                {
+                    "ok": False,
+                    "error": str(exc)
+                }
+            )
 
     def do_POST(self):
-        path = urllib.parse.urlparse(self.path).path
-
-        if path not in ("/api/lipsync", "/api/lipsync/estimate"):
-            self.send_json(404, {"error": "Няма такъв API адрес."})
-            return
 
         try:
-            data = self.read_json_body()
 
-            # TEST MODE: always use Sync Labs.
-            provider = "sync"
-
-            if not SYNC_API_KEY:
-                raise APIError("Sync Labs не е конфигуриран на сървъра.", 503)
-
-            audio_type, audio_raw = decode_data_uri(
-                data.get("audio_data"), AUDIO_TYPES, MAX_AUDIO
-            )
-            duration = audio_duration_seconds(audio_type, audio_raw)
-
-            if duration > MAX_SYNC_DURATION:
-                raise ValueError(
-                    f"Аудиото е {duration:.1f} секунди. "
-                    "Sync Labs е ограничен до 15 секунди."
-                )
+            path = urllib.parse.urlparse(
+                self.path
+            ).path
 
             if path == "/api/lipsync/estimate":
-                image_type, image_raw = decode_data_uri(
-                    data.get("image_data"), IMAGE_TYPES, MAX_IMAGE
+
+                body = self.read_json_body()
+
+                audio_value = (
+                    body.get("audio")
+                    or body.get("audio_data")
+                    or body.get("audioData")
                 )
 
-                estimate = sync_estimate(duration)
-                estimate_id = str(uuid.uuid4())
+                audio_data, audio_mime = decode_data_uri(
+                    audio_value,
+                    AUDIO_TYPES,
+                    MAX_AUDIO,
+                    "Аудиото"
+                )
+
+                duration = audio_duration_seconds(
+                    audio_data,
+                    audio_mime
+                )
+
+                if (
+                    duration <= 0
+                    or duration > MAX_SYNC_DURATION
+                ):
+
+                    raise APIError(
+                        f"Аудиото трябва да е до {MAX_SYNC_DURATION:g} секунди."
+                    )
 
                 fingerprint = hashlib.sha256(
-                    image_raw + b"|" + audio_raw
+                    audio_data
                 ).hexdigest()
 
-                SYNC_QUOTES[estimate_id] = {
-                    "fingerprint": fingerprint,
-                    "duration": duration,
-                    "estimate": estimate,
-                }
+                estimate = sync_estimate(duration)
+
+                quote_id = str(uuid.uuid4())
+
+                with DB_LOCK, db() as con:
+
+                    con.execute(
+                        """
+                        INSERT INTO lipsync_quotes(
+                            quote_id,
+                            created_at,
+                            fingerprint,
+                            duration,
+                            estimate_json,
+                            used
+                        )
+                        VALUES(?,?,?,?,?,0)
+                        """,
+                        (
+                            quote_id,
+                            now_iso(),
+                            fingerprint,
+                            duration,
+                            json.dumps(
+                                estimate,
+                                ensure_ascii=False
+                            )
+                        )
+                    )
 
                 self.send_json(
                     200,
                     {
-                        "provider": "sync",
-                        "estimate_id": estimate_id,
-                        "duration": round(duration, 2),
-                        "estimated_cost": estimate.get(
-                            "estimatedGenerationCost"
-                        ),
-                        "estimated_credits": estimate.get(
-                            "estimatedCredits"
-                        ),
-                        "estimated_frames": estimate.get(
-                            "estimatedFrameCount"
-                        ),
-                        "message": "Това е предварителна оценка, не е стартирано генериране.",
-                    },
+                        "ok": True,
+                        "quote_id": quote_id,
+                        "quoteId": quote_id,
+                        "duration": duration,
+                        "estimate": estimate,
+                        **estimate
+                    }
                 )
+
                 return
 
-            # Generation requires separate explicit confirmation.
-            if data.get("cost_confirmed") is not True:
-                raise ValueError(
-                    "Преди генериране трябва изрично да потвърдиш показаната цена."
+            if path == "/api/lipsync":
+
+                body = self.read_json_body()
+
+                image_value = (
+                    body.get("image")
+                    or body.get("image_data")
+                    or body.get("imageData")
                 )
 
-            estimate_id = data.get("estimate_id")
-            quote = SYNC_QUOTES.get(estimate_id)
-
-            if not quote:
-                raise ValueError(
-                    "Оценката липсва или сървърът е рестартиран. "
-                    "Направи нова проверка на цената."
+                audio_value = (
+                    body.get("audio")
+                    or body.get("audio_data")
+                    or body.get("audioData")
                 )
 
-            image_type, image_raw = decode_data_uri(
-                data.get("image_data"), IMAGE_TYPES, MAX_IMAGE
-            )
-
-            fingerprint = hashlib.sha256(
-                image_raw + b"|" + audio_raw
-            ).hexdigest()
-
-            if fingerprint != quote["fingerprint"]:
-                raise ValueError(
-                    "Файловете са различни от тези, за които е показана цената. "
-                    "Направи нова оценка."
+                image_data, image_mime = decode_data_uri(
+                    image_value,
+                    IMAGE_TYPES,
+                    MAX_IMAGE,
+                    "Снимката"
                 )
 
-            idempotency_key = data.get("idempotency_key", "")
-            try:
-                uuid.UUID(idempotency_key)
-            except (ValueError, TypeError, AttributeError):
-                raise ValueError(
-                    "Липсва валиден ключ за защита от повторно таксуване."
+                audio_data, audio_mime = decode_data_uri(
+                    audio_value,
+                    AUDIO_TYPES,
+                    MAX_AUDIO,
+                    "Аудиото"
                 )
 
-            existing = SYNC_JOBS.get(idempotency_key)
-            if existing:
-                if existing["fingerprint"] != fingerprint:
-                    raise ValueError(
-                        "Този ключ вече е използван с други файлове."
+                duration = audio_duration_seconds(
+                    audio_data,
+                    audio_mime
+                )
+
+                if (
+                    duration <= 0
+                    or duration > MAX_SYNC_DURATION
+                ):
+
+                    raise APIError(
+                        f"Аудиото трябва да е до {MAX_SYNC_DURATION:g} секунди."
                     )
+
+                quote_id = (
+                    body.get("quote_id")
+                    or body.get("quoteId")
+                )
+
+                confirmed = (
+                    body.get("cost_confirmed")
+                    or body.get("costConfirmed")
+                    or body.get("confirmed")
+                )
+
+                if not confirmed:
+                    raise APIError(
+                        "Потвърди цената преди генериране."
+                    )
+
+                if not quote_id:
+                    raise APIError(
+                        "Липсва потвърдена ценова оферта. Направи нова оценка."
+                    )
+
+                with DB_LOCK, db() as con:
+
+                    quote = con.execute(
+                        """
+                        SELECT *
+                        FROM lipsync_quotes
+                        WHERE quote_id=?
+                        """,
+                        (quote_id,)
+                    ).fetchone()
+
+                    if not quote or quote["used"]:
+
+                        raise APIError(
+                            "Ценовата оферта липсва или вече е използвана."
+                        )
+
+                    if abs(
+                        float(quote["duration"]) - duration
+                    ) > 0.25:
+
+                        raise APIError(
+                            "Аудиото е различно от това, за което е направена оценката."
+                        )
+
+                    con.execute(
+                        """
+                        UPDATE lipsync_quotes
+                        SET used=1
+                        WHERE quote_id=?
+                        """,
+                        (quote_id,)
+                    )
+
+                idempotency_key = str(
+                    body.get("idempotency_key")
+                    or body.get("idempotencyKey")
+                    or uuid.uuid4()
+                )
+
+                idempotency_key = re.sub(
+                    r"[^A-Za-z0-9._~-]",
+                    "-",
+                    idempotency_key
+                )[:120]
+
+                with DB_LOCK, db() as con:
+
+                    existing = con.execute(
+                        """
+                        SELECT *
+                        FROM lipsync_history
+                        WHERE idempotency_key=?
+                        ORDER BY id DESC
+                        LIMIT 1
+                        """,
+                        (idempotency_key,)
+                    ).fetchone()
+
+                if existing:
+
+                    self.send_json(
+                        200,
+                        {
+                            "ok": True,
+                            "request_id": existing["request_id"],
+                            "requestId": existing["request_id"],
+                            "status": existing["status"],
+                            "reused": True
+                        }
+                    )
+
+                    return
+
+                image_name = Path(
+                    body.get("image_name")
+                    or body.get("imageName")
+                    or "portrait.jpg"
+                ).name[:180]
+
+                audio_name = Path(
+                    body.get("audio_name")
+                    or body.get("audioName")
+                    or "audio"
+                ).name[:180]
+
+                image_ext = (
+                    mimetypes.guess_extension(image_mime)
+                    or ".jpg"
+                )
+
+                audio_ext = (
+                    mimetypes.guess_extension(audio_mime)
+                    or ".audio"
+                )
+
+                image_asset = sync_upload(
+                    image_data,
+                    image_mime,
+                    f"{uuid.uuid4().hex}{image_ext}",
+                    "IMAGE"
+                )
+
+                audio_asset = sync_upload(
+                    audio_data,
+                    audio_mime,
+                    f"{uuid.uuid4().hex}{audio_ext}",
+                    "AUDIO"
+                )
+
+                provider = sync_create(
+                    image_asset,
+                    audio_asset,
+                    idempotency_key
+                )
+
+                provider_id = provider.get("id")
+
+                if not provider_id:
+
+                    raise APIError(
+                        "Sync Labs не върна ID на генерирането.",
+                        502,
+                        provider
+                    )
+
+                request_id = str(uuid.uuid4())
+
+                status = str(
+                    provider.get("status") or "PENDING"
+                ).upper()
+
+                progress = (
+                    provider.get("progress") or {}
+                ).get("percent")
+
+                with DB_LOCK, db() as con:
+
+                    con.execute(
+                        """
+                        INSERT INTO lipsync_history(
+                            request_id,
+                            idempotency_key,
+                            created_at,
+                            updated_at,
+                            status,
+                            stage,
+                            progress,
+                            audio_name,
+                            image_name,
+                            audio_duration,
+                            video_url,
+                            error,
+                            provider_id
+                        )
+                        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
+                        """,
+                        (
+                            request_id,
+                            idempotency_key,
+                            now_iso(),
+                            now_iso(),
+                            status,
+                            (
+                                provider.get("progress") or {}
+                            ).get("stage"),
+                            progress,
+                            audio_name,
+                            image_name,
+                            duration,
+                            provider.get("outputUrl"),
+                            provider.get("error"),
+                            provider_id
+                        )
+                    )
+
                 self.send_json(
-                    202,
+                    200,
                     {
-                        "provider": "sync",
-                        "request_id": existing["id"],
-                        "status": existing["status"],
-                    },
+                        "ok": True,
+                        "request_id": request_id,
+                        "requestId": request_id,
+                        "status": status,
+                        "provider_id": provider_id
+                    }
                 )
+
                 return
-
-            image_id = sync_upload(
-                image_raw, image_type, "IMAGE", "bot-image.jpg"
-            )
-
-            audio_ext = mimetypes.guess_extension(audio_type) or ".audio"
-            audio_id = sync_upload(
-                audio_raw, audio_type, "AUDIO", "bot-audio" + audio_ext
-            )
-
-            result = sync_create(
-                image_id, audio_id, idempotency_key
-            )
-
-            generation_id = result.get("id")
-            if not isinstance(generation_id, str) or not generation_id:
-                raise APIError(
-                    "Sync Labs не върна номер на генерирането."
-                )
-
-            SYNC_JOBS[idempotency_key] = {
-                "id": generation_id,
-                "status": result.get("status", "PENDING"),
-                "fingerprint": fingerprint,
-            }
 
             self.send_json(
-                202,
+                404,
                 {
-                    "provider": "sync",
-                    "request_id": generation_id,
-                    "status": result.get("status", "PENDING"),
-                },
+                    "ok": False,
+                    "error": "Непознат API адрес."
+                }
             )
 
-        except ValueError as exc:
-            self.send_json(400, {"error": str(exc)})
-        except APIError as exc:
-            self.send_json(exc.status, {"error": str(exc)})
         except Exception as exc:
-            self.send_json(502, {"error": str(exc)[:900]})
+            self.handle_error(exc)
 
     def do_GET(self):
-        parsed = urllib.parse.urlparse(self.path)
-        path = parsed.path
-        query = urllib.parse.parse_qs(parsed.query)
 
-        if path == "/api/health":
-            self.send_json(
-                200,
-                {
-                    "status": "ok",
-                    "fal_configured": False,
-                    "sync_configured": bool(SYNC_API_KEY),
-                    "fal_model": None,
-                    "sync_model": "sync-3",
-                    "sync_max_duration": MAX_SYNC_DURATION,
-                    "test_mode": "sync_only",
-                },
+        try:
+
+            parsed = urllib.parse.urlparse(self.path)
+            path = parsed.path
+
+            params = urllib.parse.parse_qs(
+                parsed.query
             )
-            return
 
-        sync_paths = {
-            "/api/lipsync/status",
-            "/api/lipsync/result",
-            "/api/lipsync/download",
-        }
+            if path == "/api/health":
 
-        if path in sync_paths:
-            # TEST MODE: always use Sync Labs.
-            provider = "sync"
-            request_id = (query.get("id") or [""])[0]
-
-            if not re.fullmatch(r"[A-Za-z0-9_-]{1,150}", request_id):
-                self.send_json(400, {"error": "Невалиден номер на заявката."})
-                return
-
-            try:
-                if not SYNC_API_KEY:
-                    raise APIError("Sync Labs не е конфигуриран.", 503)
-
-                result = sync_generation(request_id)
-                status = result.get("status", "UNKNOWN")
-
-                if path == "/api/lipsync/status":
-                    self.send_json(
-                        200,
-                        {
-                            "status": status,
-                            "provider": "sync",
-                            "error": result.get("error"),
-                        },
-                    )
-                    return
-
-                if status != "COMPLETED":
-                    self.send_json(
-                        409,
-                        {
-                            "error": "Видеото още не е готово.",
-                            "status": status,
-                        },
-                    )
-                    return
-
-                video_url = result.get("outputUrl")
-                if not safe_video_url(video_url):
-                    raise APIError(
-                        "Sync Labs не върна валиден HTTPS адрес на видеото."
-                    )
-
-                if path == "/api/lipsync/result":
-                    self.send_json(
-                        200,
-                        {
-                            "video_url": video_url,
-                            "content_type": "video/mp4",
-                            "provider": "sync",
-                        },
-                    )
-                    return
-
-                request = urllib.request.Request(
-                    video_url,
-                    headers={"User-Agent": "Bot-LipSync-Studio/2.0"},
+                self.send_json(
+                    200,
+                    {
+                        "ok": True,
+                        "service": "Bot Lip-Sync Studio",
+                        "provider": "sync_only",
+                        "server_version": "3.0",
+                        "database": str(DB_PATH)
+                    }
                 )
 
-                with urllib.request.urlopen(request, timeout=180) as remote:
-                    content_type = remote.headers.get(
-                        "Content-Type", "video/mp4"
-                    )
-                    self.send_response(200)
-                    self.send_header("Content-Type", content_type)
-                    self.send_header(
-                        "Content-Disposition",
-                        'attachment; filename="bot-lipsync.mp4"',
-                    )
-                    self.send_header("Cache-Control", "no-store")
-                    self.end_headers()
-
-                    while True:
-                        chunk = remote.read(1024 * 1024)
-                        if not chunk:
-                            break
-                        self.wfile.write(chunk)
                 return
 
-            except APIError as exc:
-                self.send_json(exc.status, {"error": str(exc)})
-            except Exception as exc:
-                self.send_json(502, {"error": str(exc)[:900]})
-            return
+            if path == "/api/lipsync/history":
 
-        # Serve files from this app's directory only.
-        rel = "index.html" if path == "/" else urllib.parse.unquote(path).lstrip("/")
-        target = (ROOT / rel).resolve()
+                with DB_LOCK, db() as con:
 
-        if target != ROOT and ROOT not in target.parents:
-            self.send_json(403, {"error": "Forbidden"})
+                    rows = con.execute(
+                        """
+                        SELECT *
+                        FROM lipsync_history
+                        ORDER BY id DESC
+                        LIMIT 200
+                        """
+                    ).fetchall()
+
+                items = [
+                    row_dict(row)
+                    for row in rows
+                ]
+
+                self.send_json(
+                    200,
+                    {
+                        "ok": True,
+                        "items": items,
+                        "history": items
+                    }
+                )
+
+                return
+
+            if path == "/api/lipsync/history/video":
+
+                request_id = (
+                    params.get("id") or [""]
+                )[0]
+
+                row = get_history_row(request_id)
+
+                if not row:
+                    raise APIError(
+                        "Записът не е намерен.",
+                        404
+                    )
+
+                video_path = row["video_path"]
+
+                if (
+                    not video_path
+                    or not Path(video_path).is_file()
+                ):
+
+                    if row["video_url"]:
+
+                        video_path = download_video(
+                            row["video_url"],
+                            request_id
+                        )
+
+                        with DB_LOCK, db() as con:
+
+                            con.execute(
+                                """
+                                UPDATE lipsync_history
+                                SET video_path=?, updated_at=?
+                                WHERE request_id=?
+                                """,
+                                (
+                                    video_path,
+                                    now_iso(),
+                                    request_id
+                                )
+                            )
+
+                    else:
+
+                        raise APIError(
+                            "Видеото още не е готово или вече не е налично.",
+                            404
+                        )
+
+                self.send_file(
+                    Path(video_path),
+                    "video/mp4",
+                    f"{request_id}.mp4"
+                )
+
+                return
+
+            if path == "/api/lipsync/history/delete":
+
+                request_id = (
+                    params.get("id") or [""]
+                )[0]
+
+                if not request_id:
+                    raise APIError("Липсва ID на записа.")
+
+                with DB_LOCK, db() as con:
+
+                    row = con.execute(
+                        """
+                        SELECT video_path
+                        FROM lipsync_history
+                        WHERE request_id=?
+                        """,
+                        (request_id,)
+                    ).fetchone()
+
+                    if not row:
+                        raise APIError(
+                            "Записът не е намерен.",
+                            404
+                        )
+
+                    if row["video_path"]:
+
+                        try:
+                            Path(
+                                row["video_path"]
+                            ).unlink(missing_ok=True)
+                        except OSError:
+                            pass
+
+                    con.execute(
+                        """
+                        DELETE FROM lipsync_history
+                        WHERE request_id=?
+                        """,
+                        (request_id,)
+                    )
+
+                self.send_json(
+                    200,
+                    {
+                        "ok": True,
+                        "deleted": request_id
+                    }
+                )
+
+                return
+
+            if path == "/api/lipsync/status":
+
+                request_id = (
+                    params.get("id")
+                    or params.get("request_id")
+                    or [""]
+                )[0]
+
+                if not request_id:
+                    raise APIError(
+                        "Липсва ID на заявката."
+                    )
+
+                row = get_history_row(request_id)
+
+                if not row:
+                    raise APIError(
+                        "Заявката не е намерена в историята.",
+                        404
+                    )
+
+                provider = sync_generation(
+                    row["provider_id"]
+                )
+
+                updated = update_job_from_provider(
+                    request_id,
+                    provider
+                )
+
+                item = row_dict(updated)
+
+                self.send_json(
+                    200,
+                    {
+                        "ok": True,
+                        **item,
+                        "request_id": request_id,
+                        "requestId": request_id,
+                        "provider": provider
+                    }
+                )
+
+                return
+
+            if path == "/api/lipsync/result":
+
+                request_id = (
+                    params.get("id")
+                    or params.get("request_id")
+                    or [""]
+                )[0]
+
+                if not request_id:
+                    raise APIError(
+                        "Липсва ID на заявката."
+                    )
+
+                row = get_history_row(request_id)
+
+                if not row:
+                    raise APIError(
+                        "Заявката не е намерена.",
+                        404
+                    )
+
+                if row["status"] not in TERMINAL:
+
+                    provider = sync_generation(
+                        row["provider_id"]
+                    )
+
+                    row = update_job_from_provider(
+                        request_id,
+                        provider
+                    )
+
+                item = row_dict(row)
+
+                self.send_json(
+                    200,
+                    {
+                        "ok": True,
+                        **item,
+                        "request_id": request_id,
+                        "requestId": request_id,
+                        "outputUrl": (
+                            item["video_url"]
+                            or row["video_url"]
+                        )
+                    }
+                )
+
+                return
+
+            if path == "/api/lipsync/download":
+
+                request_id = (
+                    params.get("id")
+                    or params.get("request_id")
+                    or [""]
+                )[0]
+
+                if not request_id:
+                    raise APIError(
+                        "Липсва ID на заявката."
+                    )
+
+                row = get_history_row(request_id)
+
+                if not row:
+                    raise APIError(
+                        "Заявката не е намерена.",
+                        404
+                    )
+
+                video_path = row["video_path"]
+
+                if (
+                    not video_path
+                    or not Path(video_path).is_file()
+                ):
+
+                    if not row["video_url"]:
+
+                        provider = sync_generation(
+                            row["provider_id"]
+                        )
+
+                        row = update_job_from_provider(
+                            request_id,
+                            provider
+                        )
+
+                        video_path = (
+                            row["video_path"]
+                            if row else None
+                        )
+
+                    if (
+                        not video_path
+                        and row
+                        and row["video_url"]
+                    ):
+
+                        video_path = download_video(
+                            row["video_url"],
+                            request_id
+                        )
+
+                        with DB_LOCK, db() as con:
+
+                            con.execute(
+                                """
+                                UPDATE lipsync_history
+                                SET video_path=?, updated_at=?
+                                WHERE request_id=?
+                                """,
+                                (
+                                    video_path,
+                                    now_iso(),
+                                    request_id
+                                )
+                            )
+
+                if (
+                    not video_path
+                    or not Path(video_path).is_file()
+                ):
+
+                    raise APIError(
+                        "Видеото още не е готово.",
+                        404
+                    )
+
+                self.send_file(
+                    Path(video_path),
+                    "video/mp4",
+                    f"{request_id}.mp4"
+                )
+
+                return
+
+            self.serve_static(path)
+
+        except Exception as exc:
+            self.handle_error(exc)
+
+    def send_file(
+        self,
+        file_path,
+        content_type,
+        download_name=None
+    ):
+
+        size = file_path.stat().st_size
+
+        self.send_response(200)
+
+        self.send_header(
+            "Content-Type",
+            content_type
+        )
+
+        self.send_header(
+            "Content-Length",
+            str(size)
+        )
+
+        self.send_header(
+            "Cache-Control",
+            "no-store"
+        )
+
+        if download_name:
+
+            safe_name = re.sub(
+                r"[^A-Za-z0-9._-]",
+                "_",
+                download_name
+            )
+
+            self.send_header(
+                "Content-Disposition",
+                f'attachment; filename="{safe_name}"'
+            )
+
+        self.end_headers()
+
+        with open(file_path, "rb") as f:
+            shutil.copyfileobj(f, self.wfile)
+
+    def serve_static(self, url_path):
+
+        decoded = urllib.parse.unquote(
+            url_path or "/"
+        )
+
+        if decoded in {"", "/"}:
+            decoded = "/index.html"
+
+        target = (
+            ROOT / decoded.lstrip("/")
+        ).resolve()
+
+        if (
+            ROOT.resolve() not in target.parents
+            and target != ROOT.resolve()
+        ):
+
+            self.send_json(
+                403,
+                {
+                    "ok": False,
+                    "error": "Forbidden"
+                }
+            )
+
             return
 
         if not target.is_file():
-            self.send_json(404, {"error": "Файлът не е намерен."})
+
+            self.send_json(
+                404,
+                {
+                    "ok": False,
+                    "error": "Not found"
+                }
+            )
+
             return
 
-        content_type = mimetypes.guess_type(str(target))[0] or "application/octet-stream"
+        mime, _ = mimetypes.guess_type(
+            str(target)
+        )
 
-        try:
-            raw = target.read_bytes()
-            self.send_response(200)
-            self.send_header(
-                "Content-Type",
-                content_type
-                + (
-                    "; charset=utf-8"
-                    if content_type.startswith("text/")
-                    or content_type in ("application/javascript", "application/json")
-                    else ""
-                ),
-            )
-            self.send_header("Content-Length", str(len(raw)))
-            self.send_header("Cache-Control", "no-cache")
-            self.end_headers()
-            self.wfile.write(raw)
-        except BrokenPipeError:
-            pass
+        mime = mime or "application/octet-stream"
+
+        if (
+            mime.startswith("text/")
+            or mime in {
+                "application/javascript",
+                "application/json"
+            }
+        ):
+
+            mime += "; charset=utf-8"
+
+        self.send_file(
+            target,
+            mime
+        )
 
     def log_message(self, fmt, *args):
-        sys.stdout.write("%s - %s\n" % (self.address_string(), fmt % args))
+
+        print(
+            f"[{self.log_date_time_string()}] "
+            f"{self.address_string()} {fmt % args}"
+        )
 
 
 if __name__ == "__main__":
-    print(f"Бот Lip-Sync backend: http://{HOST}:{PORT}")
-    print("fal.ai: изключен в тестов режим")
-    print("Sync Labs ключ:", "настроен" if SYNC_API_KEY else "липсва")
-    ThreadingHTTPServer((HOST, PORT), Handler).serve_forever()
+
+    init_db()
+
+    print(
+        f"Bot Lip-Sync Studio Sync-only server on {HOST}:{PORT}"
+    )
+
+    print(
+        f"Persistent data directory: {DATA_DIR}"
+    )
+
+    ThreadingHTTPServer(
+        (HOST, PORT),
+        Handler
+    ).serve_forever()
