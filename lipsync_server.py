@@ -1,6 +1,6 @@
 
 #!/usr/bin/env python3
-"""Backend for Bot Lip-Sync Studio: fal.ai + Sync Labs."""
+"""Backend for Bot Lip-Sync Studio: Sync Labs test mode."""
 
 import base64
 import hashlib
@@ -22,8 +22,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 
-FAL_MODEL = "fal-ai/sync-lipsync/v3/image-to-video"
-FAL_KEY = os.environ.get("FAL_KEY", "").strip()
 SYNC_API_KEY = os.environ.get("SYNC_API_KEY", "").strip()
 SYNC_BASE = "https://api.sync.so/v2"
 
@@ -35,7 +33,6 @@ MAX_IMAGE = 8 * 1024 * 1024
 MAX_AUDIO = 18 * 1024 * 1024
 MAX_SYNC_DURATION = 15.0
 
-# Temporary in-memory protection. Render restarts clear these records.
 SYNC_QUOTES = {}
 SYNC_JOBS = {}
 
@@ -118,19 +115,6 @@ def json_request(url, method="GET", payload=None, headers=None, timeout=180):
         raise APIError("Връзката изтече по време на изчакване.")
 
 
-def fal_request(url, method="GET", payload=None, timeout=180):
-    if not FAL_KEY:
-        raise APIError("На сървъра не е зададен FAL_KEY.", 503)
-
-    return json_request(
-        url,
-        method,
-        payload,
-        headers={"Authorization": "Key " + FAL_KEY},
-        timeout=timeout,
-    )
-
-
 def sync_request(url, method="GET", payload=None, extra_headers=None, timeout=180):
     if not SYNC_API_KEY:
         raise APIError("На сървъра не е зададен SYNC_API_KEY.", 503)
@@ -172,9 +156,8 @@ def decode_data_uri(value, allowed_types, max_bytes):
 
 
 def audio_duration_seconds(content_type, raw):
-    """Measure audio duration. Never guess when measurement is unavailable."""
+    """Measure audio duration without trusting browser-reported duration."""
 
-    # WAV can be measured with Python's standard library.
     if content_type in {
         "audio/wav", "audio/wave", "audio/x-wav"
     }:
@@ -189,13 +172,11 @@ def audio_duration_seconds(content_type, raw):
         except Exception as exc:
             raise ValueError("Не мога да прочета WAV файла: " + str(exc))
 
-    # Other formats require ffprobe. Do not trust browser-reported duration.
     ffprobe = shutil.which("ffprobe")
     if not ffprobe:
         raise ValueError(
             "Сървърът няма ffprobe и не може да провери продължителността "
-            "на този аудио формат. Използвай WAV или изчакай да добавим "
-            "поддръжка за проверка на този формат."
+            "на този аудио формат. Използвай WAV."
         )
 
     extensions = {
@@ -244,7 +225,7 @@ def audio_duration_seconds(content_type, raw):
 
 
 def sync_upload(raw, content_type, asset_type, filename):
-    """Upload bytes using Sync's signed URL. API key is never sent to that URL."""
+    """Upload bytes using Sync's signed URL."""
 
     info = sync_request(
         SYNC_BASE + "/assets/upload",
@@ -377,184 +358,147 @@ class Handler(BaseHTTPRequestHandler):
 
         try:
             data = self.read_json_body()
-            provider = str(data.get("provider", "fal")).lower()
 
-            if provider == "sync":
-                if not SYNC_API_KEY:
-                    raise APIError("Sync Labs не е конфигуриран на сървъра.", 503)
+            # TEST MODE: always use Sync Labs.
+            provider = "sync"
 
-                audio_type, audio_raw = decode_data_uri(
-                    data.get("audio_data"), AUDIO_TYPES, MAX_AUDIO
+            if not SYNC_API_KEY:
+                raise APIError("Sync Labs не е конфигуриран на сървъра.", 503)
+
+            audio_type, audio_raw = decode_data_uri(
+                data.get("audio_data"), AUDIO_TYPES, MAX_AUDIO
+            )
+            duration = audio_duration_seconds(audio_type, audio_raw)
+
+            if duration > MAX_SYNC_DURATION:
+                raise ValueError(
+                    f"Аудиото е {duration:.1f} секунди. "
+                    "Sync Labs е ограничен до 15 секунди."
                 )
-                duration = audio_duration_seconds(audio_type, audio_raw)
 
-                if duration > MAX_SYNC_DURATION:
-                    raise ValueError(
-                        f"Аудиото е {duration:.1f} секунди. "
-                        "Sync Labs е ограничен до 15 секунди."
-                    )
-
-                if path == "/api/lipsync/estimate":
-                    image_type, image_raw = decode_data_uri(
-                        data.get("image_data"), IMAGE_TYPES, MAX_IMAGE
-                    )
-
-                    estimate = sync_estimate(duration)
-                    estimate_id = str(uuid.uuid4())
-
-                    fingerprint = hashlib.sha256(
-                        image_raw + b"|" + audio_raw
-                    ).hexdigest()
-
-                    SYNC_QUOTES[estimate_id] = {
-                        "fingerprint": fingerprint,
-                        "duration": duration,
-                        "estimate": estimate,
-                    }
-
-                    self.send_json(
-                        200,
-                        {
-                            "provider": "sync",
-                            "estimate_id": estimate_id,
-                            "duration": round(duration, 2),
-                            "estimated_cost": estimate.get(
-                                "estimatedGenerationCost"
-                            ),
-                            "estimated_credits": estimate.get(
-                                "estimatedCredits"
-                            ),
-                            "estimated_frames": estimate.get(
-                                "estimatedFrameCount"
-                            ),
-                            "message": "Това е предварителна оценка, не е стартирано генериране.",
-                        },
-                    )
-                    return
-
-                # Generation requires a separate explicit confirmation.
-                if data.get("cost_confirmed") is not True:
-                    raise ValueError(
-                        "Преди генериране трябва изрично да потвърдиш показаната цена."
-                    )
-
-                estimate_id = data.get("estimate_id")
-                quote = SYNC_QUOTES.get(estimate_id)
-
-                if not quote:
-                    raise ValueError(
-                        "Оценката липсва или сървърът е рестартиран. "
-                        "Направи нова проверка на цената."
-                    )
-
+            if path == "/api/lipsync/estimate":
                 image_type, image_raw = decode_data_uri(
                     data.get("image_data"), IMAGE_TYPES, MAX_IMAGE
                 )
+
+                estimate = sync_estimate(duration)
+                estimate_id = str(uuid.uuid4())
 
                 fingerprint = hashlib.sha256(
                     image_raw + b"|" + audio_raw
                 ).hexdigest()
 
-                if fingerprint != quote["fingerprint"]:
-                    raise ValueError(
-                        "Файловете са различни от тези, за които е показана цената. "
-                        "Направи нова оценка."
-                    )
-
-                idempotency_key = data.get("idempotency_key", "")
-                try:
-                    uuid.UUID(idempotency_key)
-                except (ValueError, TypeError, AttributeError):
-                    raise ValueError(
-                        "Липсва валиден ключ за защита от повторно таксуване."
-                    )
-
-                existing = SYNC_JOBS.get(idempotency_key)
-                if existing:
-                    if existing["fingerprint"] != fingerprint:
-                        raise ValueError(
-                            "Този ключ вече е използван с други файлове."
-                        )
-                    self.send_json(
-                        202,
-                        {
-                            "provider": "sync",
-                            "request_id": existing["id"],
-                            "status": existing["status"],
-                        },
-                    )
-                    return
-
-                image_id = sync_upload(
-                    image_raw, image_type, "IMAGE", "bot-image.jpg"
-                )
-                audio_ext = mimetypes.guess_extension(audio_type) or ".audio"
-                audio_id = sync_upload(
-                    audio_raw, audio_type, "AUDIO", "bot-audio" + audio_ext
-                )
-
-                result = sync_create(
-                    image_id, audio_id, idempotency_key
-                )
-
-                generation_id = result.get("id")
-                if not isinstance(generation_id, str) or not generation_id:
-                    raise APIError(
-                        "Sync Labs не върна номер на генерирането."
-                    )
-
-                SYNC_JOBS[idempotency_key] = {
-                    "id": generation_id,
-                    "status": result.get("status", "PENDING"),
+                SYNC_QUOTES[estimate_id] = {
                     "fingerprint": fingerprint,
+                    "duration": duration,
+                    "estimate": estimate,
                 }
 
                 self.send_json(
-                    202,
+                    200,
                     {
                         "provider": "sync",
-                        "request_id": generation_id,
-                        "status": result.get("status", "PENDING"),
+                        "estimate_id": estimate_id,
+                        "duration": round(duration, 2),
+                        "estimated_cost": estimate.get(
+                            "estimatedGenerationCost"
+                        ),
+                        "estimated_credits": estimate.get(
+                            "estimatedCredits"
+                        ),
+                        "estimated_frames": estimate.get(
+                            "estimatedFrameCount"
+                        ),
+                        "message": "Това е предварителна оценка, не е стартирано генериране.",
                     },
                 )
                 return
 
-            if provider != "fal":
-                raise ValueError("Непознат доставчик.")
+            # Generation requires separate explicit confirmation.
+            if data.get("cost_confirmed") is not True:
+                raise ValueError(
+                    "Преди генериране трябва изрично да потвърдиш показаната цена."
+                )
 
-            if path != "/api/lipsync":
-                raise ValueError("Оценката е налична само за Sync Labs.")
+            estimate_id = data.get("estimate_id")
+            quote = SYNC_QUOTES.get(estimate_id)
 
-            if not FAL_KEY:
-                raise APIError("На сървъра не е зададен FAL_KEY.", 503)
+            if not quote:
+                raise ValueError(
+                    "Оценката липсва или сървърът е рестартиран. "
+                    "Направи нова проверка на цената."
+                )
 
             image_type, image_raw = decode_data_uri(
                 data.get("image_data"), IMAGE_TYPES, MAX_IMAGE
             )
-            audio_type, audio_raw = decode_data_uri(
-                data.get("audio_data"), AUDIO_TYPES, MAX_AUDIO
+
+            fingerprint = hashlib.sha256(
+                image_raw + b"|" + audio_raw
+            ).hexdigest()
+
+            if fingerprint != quote["fingerprint"]:
+                raise ValueError(
+                    "Файловете са различни от тези, за които е показана цената. "
+                    "Направи нова оценка."
+                )
+
+            idempotency_key = data.get("idempotency_key", "")
+            try:
+                uuid.UUID(idempotency_key)
+            except (ValueError, TypeError, AttributeError):
+                raise ValueError(
+                    "Липсва валиден ключ за защита от повторно таксуване."
+                )
+
+            existing = SYNC_JOBS.get(idempotency_key)
+            if existing:
+                if existing["fingerprint"] != fingerprint:
+                    raise ValueError(
+                        "Този ключ вече е използван с други файлове."
+                    )
+                self.send_json(
+                    202,
+                    {
+                        "provider": "sync",
+                        "request_id": existing["id"],
+                        "status": existing["status"],
+                    },
+                )
+                return
+
+            image_id = sync_upload(
+                image_raw, image_type, "IMAGE", "bot-image.jpg"
             )
 
-            result = fal_request(
-                "https://queue.fal.run/" + FAL_MODEL,
-                "POST",
-                {
-                    "image_url": data.get("image_data"),
-                    "audio_url": data.get("audio_data"),
-                    "enable_safety_checker": True,
-                },
-                timeout=180,
+            audio_ext = mimetypes.guess_extension(audio_type) or ".audio"
+            audio_id = sync_upload(
+                audio_raw, audio_type, "AUDIO", "bot-audio" + audio_ext
             )
 
-            request_id = result.get("request_id")
-            if not isinstance(request_id, str) or not re.fullmatch(
-                r"[A-Za-z0-9-]{8,100}", request_id
-            ):
-                raise APIError("fal.ai не върна валиден номер на заявката.")
+            result = sync_create(
+                image_id, audio_id, idempotency_key
+            )
+
+            generation_id = result.get("id")
+            if not isinstance(generation_id, str) or not generation_id:
+                raise APIError(
+                    "Sync Labs не върна номер на генерирането."
+                )
+
+            SYNC_JOBS[idempotency_key] = {
+                "id": generation_id,
+                "status": result.get("status", "PENDING"),
+                "fingerprint": fingerprint,
+            }
 
             self.send_json(
                 202,
-                {"provider": "fal", "request_id": request_id, "status": "IN_QUEUE"},
+                {
+                    "provider": "sync",
+                    "request_id": generation_id,
+                    "status": result.get("status", "PENDING"),
+                },
             )
 
         except ValueError as exc:
@@ -574,11 +518,12 @@ class Handler(BaseHTTPRequestHandler):
                 200,
                 {
                     "status": "ok",
-                    "fal_configured": bool(FAL_KEY),
+                    "fal_configured": False,
                     "sync_configured": bool(SYNC_API_KEY),
-                    "fal_model": FAL_MODEL,
+                    "fal_model": None,
                     "sync_model": "sync-3",
                     "sync_max_duration": MAX_SYNC_DURATION,
+                    "test_mode": "sync_only",
                 },
             )
             return
@@ -590,7 +535,8 @@ class Handler(BaseHTTPRequestHandler):
         }
 
         if path in sync_paths:
-            provider = (query.get("provider") or ["fal"])[0].lower()
+            # TEST MODE: always use Sync Labs.
+            provider = "sync"
             request_id = (query.get("id") or [""])[0]
 
             if not re.fullmatch(r"[A-Za-z0-9_-]{1,150}", request_id):
@@ -598,124 +544,46 @@ class Handler(BaseHTTPRequestHandler):
                 return
 
             try:
-                if provider == "sync":
-                    if not SYNC_API_KEY:
-                        raise APIError("Sync Labs не е конфигуриран.", 503)
+                if not SYNC_API_KEY:
+                    raise APIError("Sync Labs не е конфигуриран.", 503)
 
-                    result = sync_generation(request_id)
-                    status = result.get("status", "UNKNOWN")
-
-                    if path == "/api/lipsync/status":
-                        self.send_json(
-                            200,
-                            {
-                                "status": status,
-                                "provider": "sync",
-                                "error": result.get("error"),
-                            },
-                        )
-                        return
-
-                    if status != "COMPLETED":
-                        self.send_json(
-                            409,
-                            {
-                                "error": "Видеото още не е готово.",
-                                "status": status,
-                            },
-                        )
-                        return
-
-                    video_url = result.get("outputUrl")
-                    if not safe_video_url(video_url):
-                        raise APIError(
-                            "Sync Labs не върна валиден HTTPS адрес на видеото."
-                        )
-
-                    if path == "/api/lipsync/result":
-                        self.send_json(
-                            200,
-                            {
-                                "video_url": video_url,
-                                "content_type": "video/mp4",
-                                "provider": "sync",
-                            },
-                        )
-                        return
-
-                    request = urllib.request.Request(
-                        video_url,
-                        headers={"User-Agent": "Bot-LipSync-Studio/2.0"},
-                    )
-                    with urllib.request.urlopen(request, timeout=180) as remote:
-                        content_type = remote.headers.get(
-                            "Content-Type", "video/mp4"
-                        )
-                        self.send_response(200)
-                        self.send_header("Content-Type", content_type)
-                        self.send_header(
-                            "Content-Disposition",
-                            'attachment; filename="bot-lipsync.mp4"',
-                        )
-                        self.send_header("Cache-Control", "no-store")
-                        self.end_headers()
-
-                        while True:
-                            chunk = remote.read(1024 * 1024)
-                            if not chunk:
-                                break
-                            self.wfile.write(chunk)
-                    return
-
-                if provider != "fal":
-                    self.send_json(400, {"error": "Непознат доставчик."})
-                    return
-
-                if not FAL_KEY:
-                    raise APIError("На сървъра не е зададен FAL_KEY.", 503)
-
-                if not re.fullmatch(r"[A-Za-z0-9-]{8,100}", request_id):
-                    self.send_json(400, {"error": "Невалиден номер на заявката."})
-                    return
-
-                base = (
-                    "https://queue.fal.run/"
-                    + FAL_MODEL
-                    + "/requests/"
-                    + urllib.parse.quote(request_id, safe="-")
-                )
+                result = sync_generation(request_id)
+                status = result.get("status", "UNKNOWN")
 
                 if path == "/api/lipsync/status":
-                    result = fal_request(base + "/status?logs=0")
-                    self.send_json(200, result)
+                    self.send_json(
+                        200,
+                        {
+                            "status": status,
+                            "provider": "sync",
+                            "error": result.get("error"),
+                        },
+                    )
                     return
 
-                result = fal_request(base)
-                video_info = result.get("video") if isinstance(result, dict) else None
-                video_url = (
-                    video_info.get("url")
-                    if isinstance(video_info, dict)
-                    else None
-                )
+                if status != "COMPLETED":
+                    self.send_json(
+                        409,
+                        {
+                            "error": "Видеото още не е готово.",
+                            "status": status,
+                        },
+                    )
+                    return
 
-                if not isinstance(video_url, str):
-                    raise APIError("fal.ai не върна адрес на видеото.")
-
-                parsed_video = urllib.parse.urlparse(video_url)
-                hostname = (parsed_video.hostname or "").lower()
-                if parsed_video.scheme != "https" or not (
-                    hostname == "fal.media" or hostname.endswith(".fal.media")
-                ):
-                    raise APIError("fal.ai върна невалиден адрес на видеото.")
+                video_url = result.get("outputUrl")
+                if not safe_video_url(video_url):
+                    raise APIError(
+                        "Sync Labs не върна валиден HTTPS адрес на видеото."
+                    )
 
                 if path == "/api/lipsync/result":
                     self.send_json(
                         200,
                         {
                             "video_url": video_url,
-                            "content_type": video_info.get(
-                                "content_type", "video/mp4"
-                            ),
+                            "content_type": "video/mp4",
+                            "provider": "sync",
                         },
                     )
                     return
@@ -724,10 +592,11 @@ class Handler(BaseHTTPRequestHandler):
                     video_url,
                     headers={"User-Agent": "Bot-LipSync-Studio/2.0"},
                 )
-                with urllib.request.urlopen(request, timeout=180) as remote:
-                    content_type = remote.headers.get("Content-Type", "video/mp4")
-                    length = remote.headers.get("Content-Length")
 
+                with urllib.request.urlopen(request, timeout=180) as remote:
+                    content_type = remote.headers.get(
+                        "Content-Type", "video/mp4"
+                    )
                     self.send_response(200)
                     self.send_header("Content-Type", content_type)
                     self.send_header(
@@ -735,8 +604,6 @@ class Handler(BaseHTTPRequestHandler):
                         'attachment; filename="bot-lipsync.mp4"',
                     )
                     self.send_header("Cache-Control", "no-store")
-                    if length:
-                        self.send_header("Content-Length", length)
                     self.end_headers()
 
                     while True:
@@ -792,6 +659,6 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     print(f"Бот Lip-Sync backend: http://{HOST}:{PORT}")
-    print("fal.ai ключ:", "настроен" if FAL_KEY else "липсва")
+    print("fal.ai: изключен в тестов режим")
     print("Sync Labs ключ:", "настроен" if SYNC_API_KEY else "липсва")
     ThreadingHTTPServer((HOST, PORT), Handler).serve_forever()
