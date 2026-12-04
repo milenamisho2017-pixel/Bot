@@ -1,0 +1,1039 @@
+<!DOCTYPE html>
+<html lang="bg">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#212121">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon.svg">
+<link rel="apple-touch-icon" href="icon.svg">
+<title>Бот</title>
+<style>
+*{box-sizing:border-box;margin:0;-webkit-tap-highlight-color:transparent}
+body{background:#212121;color:#ececec;font:16px/1.5 system-ui,sans-serif;height:100dvh;display:flex;flex-direction:column}
+header{display:flex;align-items:center;gap:2px;padding:10px 8px 10px 16px;border-bottom:1px solid #333;background:#212121}
+.t{flex:1;min-width:0}
+.t b{font-size:18px;display:block;line-height:1.2}
+#st{font-size:12px;color:#8e8e8e;display:block}
+.ib{background:none;border:0;color:#ececec;font-size:20px;padding:6px 7px;border-radius:8px;cursor:pointer}
+.ib:active{background:#333}
+.ib.off{opacity:.35}
+#msgs{flex:1;overflow-y:auto;padding:16px;display:flex;flex-direction:column;gap:14px}
+.m{max-width:88%;padding:10px 14px;border-radius:20px;white-space:pre-wrap;word-wrap:break-word}
+.m img{display:block;max-width:100%;max-height:220px;border-radius:12px;margin-bottom:6px}
+.m code{background:#111;padding:1px 6px;border-radius:6px;font-size:.92em}
+.u{align-self:flex-end;background:#303030;border-bottom-right-radius:6px}
+.a{align-self:flex-start;position:relative;padding-left:44px;min-height:44px}
+.a::before{content:'🤖';position:absolute;left:4px;top:8px;width:30px;height:30px;border-radius:50%;background:#2f2f2f;display:flex;align-items:center;justify-content:center;font-size:16px}
+.sys{align-self:center;color:#8e8e8e;font-size:14px;text-align:center}
+.chips{display:flex;flex-direction:column;gap:8px;align-items:center;margin-top:4px}
+.chips button{background:#2a2a2a;color:#ececec;border:1px solid #3a3a3a;border-radius:18px;padding:9px 16px;font:inherit;font-size:15px}
+.chips button:active{background:#333}
+.dots i{display:inline-block;width:7px;height:7px;margin:0 2px;border-radius:50%;background:#aaa;animation:b 1.2s infinite}
+.dots i:nth-child(2){animation-delay:.2s}.dots i:nth-child(3){animation-delay:.4s}
+@keyframes b{0%,60%,100%{opacity:.25}30%{opacity:1}}
+#prev{display:none;padding:8px 16px 0}
+#prev div{display:inline-block;position:relative}
+#prev img{height:70px;border-radius:10px;display:block}
+#prev button{position:absolute;top:-8px;right:-8px;width:24px;height:24px;border-radius:50%;border:0;background:#e5484d;color:#fff;cursor:pointer}
+form{display:flex;gap:8px;padding:12px 16px calc(12px + env(safe-area-inset-bottom));align-items:flex-end}
+#in{flex:1;background:#2f2f2f;color:#ececec;border:1px solid transparent;border-radius:24px;padding:12px 16px;font:inherit;resize:none;max-height:120px;outline:none}
+#in:focus{border-color:#555}
+.c{width:44px;height:44px;border-radius:50%;border:0;font-size:18px;cursor:pointer;flex-shrink:0}
+#att,#mic{background:#2f2f2f;color:#fff}
+#mic.on{background:#e5484d;animation:p 1s infinite}
+#send{background:#fff;color:#000}
+@keyframes p{50%{opacity:.5}}
+#toast{position:fixed;left:50%;bottom:90px;transform:translateX(-50%);background:#fff;color:#000;padding:9px 16px;border-radius:20px;font-size:14px;opacity:0;pointer-events:none;transition:opacity .25s;z-index:20;max-width:90%;text-align:center}
+#set{position:fixed;inset:0;background:#000c;display:none;align-items:center;justify-content:center;padding:20px;z-index:10}
+#set>div{background:#2a2a2a;padding:20px;border-radius:16px;width:100%;max-width:400px;max-height:90dvh;overflow-y:auto;display:flex;flex-direction:column;gap:12px}
+#set input[type=password],#set textarea{background:#1a1a1a;color:#fff;border:1px solid #444;border-radius:8px;padding:10px;font:inherit}
+#set button{background:#fff;border:0;border-radius:8px;padding:10px;font:inherit}
+#set button.gr{background:#444;color:#fff}
+label{display:flex;gap:8px;align-items:center}
+/* Студио */
+#stu{position:fixed;inset:0;background:#212121;display:none;flex-direction:column;overflow-y:auto;padding:0 14px 24px;z-index:5}
+.sh{display:flex;align-items:center;gap:8px;padding:12px 0;position:sticky;top:0;background:#212121;z-index:2}
+.tabs{display:flex;gap:6px;margin-bottom:10px;overflow-x:auto}
+.tabs button{flex:0 0 auto;padding:9px 14px;border:0;border-radius:10px;background:#2f2f2f;color:#ececec;font:inherit;font-size:14px}
+.tabs button.on{background:#fff;color:#000}
+#tray{display:flex;gap:8px;overflow-x:auto;padding:8px 4px;min-height:8px}
+.th{position:relative;flex:0 0 64px;height:64px}
+.th img{width:64px;height:64px;object-fit:cover;border-radius:10px;border:2px solid transparent;max-height:none;margin:0}
+.th.sel img{border-color:#fff}
+.th button{position:absolute;top:-6px;right:-6px;width:20px;height:20px;border-radius:50%;border:0;background:#e5484d;color:#fff;font-size:12px;line-height:1}
+.bar{display:flex;gap:8px;margin:8px 0;flex-wrap:wrap}
+.sb{flex:1;padding:11px 8px;border:0;border-radius:10px;background:#2f2f2f;color:#ececec;font:inherit;min-width:90px}
+.sb.pri{background:#fff;color:#000;font-weight:600}
+.sb:disabled{opacity:.5}
+#stu select{flex:1;padding:10px;border-radius:10px;background:#2f2f2f;color:#ececec;border:0;font:inherit}
+.pn{display:none;flex-direction:column;gap:8px;margin:6px 0}
+.pn.on{display:flex}
+.pn label{justify-content:space-between;font-size:14px}
+.pn input[type=range]{flex:1;margin-left:10px}
+.pn input[type=text]{background:#2f2f2f;color:#fff;border:0;border-radius:10px;padding:10px;font:inherit}
+.pr{display:flex;gap:6px;flex-wrap:wrap}
+.pr button{padding:8px 12px;border:0;border-radius:16px;background:#2f2f2f;color:#ececec;font:inherit;font-size:13px}
+.note{font-size:13px;color:#999}
+.cr{display:flex;align-items:center;gap:8px;background:#2a2a2a;border-radius:10px;padding:6px 10px;font-size:14px;margin-top:6px}
+.cr span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cr button{border:0;background:#3a3a3a;color:#fff;border-radius:8px;width:30px;height:30px}
+#cv,#vd{display:block;margin:10px auto;max-width:100%;max-height:58dvh;border-radius:12px;background:#111}
+#vd{display:none}
+#hint{text-align:center;color:#aaa;font-size:14px;min-height:20px}
+</style>
+</head>
+<body>
+<header>
+  <div class="t"><b>🤖 Бот</b><span id="st"></span></div>
+  <button class="ib" id="art" title="Студио">🎨</button>
+  <button class="ib" id="ear" title="Слушане">👂</button>
+  <button class="ib" id="spk" title="Глас">🔊</button>
+  <button class="ib" id="del" title="Изтрий чата">🗑️</button>
+  <button class="ib" id="gear" title="Настройки">⚙️</button>
+</header>
+<div id="msgs"></div>
+<div id="prev"><div><img id="pimg"><button id="px" type="button">✕</button></div></div>
+<form id="f">
+  <button type="button" class="c" id="att">📎</button>
+  <button type="button" class="c" id="mic">🎤</button>
+  <textarea id="in" rows="1" placeholder="Напиши съобщение..."></textarea>
+  <button class="c" id="send">➤</button>
+</form>
+<input type="file" id="file" accept="image/*" hidden>
+<div id="toast"></div>
+
+<div id="set"><div>
+  <b>Настройки</b>
+  <input type="password" id="key" placeholder="Anthropic API ключ">
+  <textarea id="instr" rows="4" placeholder="Постоянни инструкции към бота (по желание)"></textarea>
+  <label><input type="checkbox" id="wake"> Събуждане с „Бот“</label>
+  <label><input type="checkbox" id="speak"> Отговаряй на глас</label>
+  <label><input type="checkbox" id="web"> Търсене в интернет</label>
+  <button class="gr" id="inst" type="button" style="display:none">📲 Инсталирай приложението</button>
+  <button class="gr" id="icons" type="button">⬇️ Свали PNG иконите</button>
+  <button class="gr" id="dn" type="button">Изтрий всички записи</button>
+  <button id="save" type="button">Запази</button>
+</div></div>
+
+<div id="stu">
+  <div class="sh"><button class="ib" id="sback">←</button><b>🎨 Студио</b></div>
+  <div class="tabs">
+    <button data-t="col" class="on">Колаж</button>
+    <button data-t="edit">Редакция</button>
+    <button data-t="land">Пейзаж</button>
+    <button data-t="vid">Видео</button>
+    <button data-t="clip">Клипове</button>
+  </div>
+  <div id="tray"></div>
+  <div class="bar">
+    <button class="sb" id="addp">➕ Снимки</button>
+    <select id="asp">
+      <option value="1:1">Квадрат 1:1</option>
+      <option value="4:5">Портрет 4:5</option>
+      <option value="9:16">Вертикално 9:16</option>
+      <option value="16:9">Широко 16:9</option>
+    </select>
+  </div>
+
+  <div id="p-col" class="pn on">
+    <label>Разстояние<input type="range" id="cgap" min="0" max="40" value="12"></label>
+    <label>Фон<input type="color" id="cbg" value="#212121"></label>
+  </div>
+  <div id="p-edit" class="pn">
+    <div class="pr" id="pre">
+      <button data-p="orig">Оригинал</button><button data-p="bright">Ярко</button>
+      <button data-p="bw">Ч/Б</button><button data-p="retro">Ретро</button><button data-p="drama">Драма</button>
+    </div>
+    <label>Яркост<input type="range" min="50" max="150" value="100" data-k="b"></label>
+    <label>Контраст<input type="range" min="50" max="150" value="100" data-k="c"></label>
+    <label>Наситеност<input type="range" min="0" max="200" value="100" data-k="s"></label>
+    <label>Размазване<input type="range" min="0" max="10" value="0" data-k="blur"></label>
+    <label><span><input type="checkbox" data-k="sq"> Квадрат</span><span><input type="checkbox" data-k="vig"> Виньетка</span></label>
+    <button class="sb" id="rot">⟳ Завърти</button>
+    <input type="text" data-k="txt" placeholder="Текст върху снимката">
+  </div>
+  <div id="p-land" class="pn">
+    <select id="lsty"><option>Залез</option><option>Планина</option><option>Нощ</option><option>Есен</option><option>Море</option></select>
+    <div class="bar"><button class="sb" id="lnew">🔄 Друг пейзаж</button><button class="sb" id="ladd">➕ Към снимките</button></div>
+  </div>
+  <div id="p-vid" class="pn">
+    <label>Дължина<input type="range" id="vdur" min="5" max="30" value="15"><span id="vdv">15 с</span></label>
+    <label><span><input type="checkbox" id="vkb" checked> Плавно приближаване</span></label>
+    <input type="text" id="vtxt" placeholder="Заглавие във видеото (по желание)">
+  </div>
+  <div id="p-clip" class="pn">
+    <button class="sb" id="addc">🎞️ Добави клипове</button>
+    <div id="clist"></div>
+    <div class="note" id="ctot"></div>
+    <label><span><input type="checkbox" id="cfade" checked> Плавно затъмняване между клиповете</span></label>
+    <input type="text" id="ctxt" placeholder="Заглавие в началото (по желание)">
+    <div class="note">До 8 клипа, общо до 30 секунди. Излишното се отрязва. Звукът от клиповете се запазва.</div>
+  </div>
+
+  <div id="hint"></div>
+  <canvas id="cv" width="10" height="10"></canvas>
+  <video id="vd" controls playsinline></video>
+  <div class="bar">
+    <button class="sb pri" id="gen">Създай</button>
+    <button class="sb" id="sv">💾 Запази</button>
+    <button class="sb" id="shr">📤 Сподели</button>
+  </div>
+  <input type="file" id="files" accept="image/*" multiple hidden>
+  <input type="file" id="cfiles" accept="video/*" multiple hidden>
+</div>
+
+<script>
+const $=s=>document.querySelector(s), $$=s=>document.querySelectorAll(s);
+const get=(k,d)=>{try{const v=JSON.parse(localStorage.getItem(k));return v===null?d:v}catch{return d}};
+const put=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch{}};
+let chat=get('chat',[]), notes=get('notes',[]);
+let cfg=Object.assign({key:'',wake:true,speak:true,instr:'',web:true},get('cfg',{}));
+let busy=false,speaking=false,awaiting=false,rec=null,pic=null,ctl=null,dip=null;
+
+function saveChat(){if(chat.length>80)chat=chat.slice(-80);put('chat',chat);}
+function toast(t){const e=$('#toast');e.textContent=t;e.style.opacity=1;clearTimeout(toast.t);toast.t=setTimeout(()=>{e.style.opacity=0;},2800);}
+function status(){
+  $('#st').textContent=busy?'пише...':awaiting?'слушам те...':cfg.wake?'слушам „Бот“':'слушането е изключено';
+  $('#ear').classList.toggle('off',!cfg.wake);
+  $('#spk').textContent=speaking?'⏹':cfg.speak?'🔊':'🔇';
+  $('#spk').classList.toggle('off',!cfg.speak&&!speaking);
+  $('#mic').classList.toggle('on',awaiting);
+  $('#send').textContent=busy?'⏹':'➤';
+}
+function dl(u,n){const a=document.createElement('a');a.href=u;a.download=n;document.body.appendChild(a);a.click();a.remove();}
+function add(role,text,img){
+  const d=document.createElement('div');
+  d.className='m '+(role==='user'?'u':role==='sys'?'sys':'a');
+  if(img){const i=document.createElement('img');i.src=img;d.appendChild(i);}
+  d.appendChild(document.createTextNode(text));
+  $('#msgs').appendChild(d);$('#msgs').scrollTop=1e9;return d;
+}
+function fmtInto(el,t){
+  el.textContent='';
+  const lines=t.split('\n');
+  lines.forEach((ln,li)=>{
+    let s=ln,pre='',head=false,m;
+    if(m=s.match(/^\s*[-*•]\s+(.*)$/)){pre='• ';s=m[1];}
+    if(m=s.match(/^#{1,3}\s+(.*)$/)){s=m[1];head=true;}
+    const row=document.createElement(head?'b':'span');
+    if(pre) row.appendChild(document.createTextNode(pre));
+    s.split(/(\*\*[^*]+\*\*|`[^`]+`)/).forEach(p=>{
+      if(!p) return;
+      if(p.length>4&&p.startsWith('**')&&p.endsWith('**')){const e=document.createElement('b');e.textContent=p.slice(2,-2);row.appendChild(e);}
+      else if(p.length>2&&p.startsWith('`')&&p.endsWith('`')){const e=document.createElement('code');e.textContent=p.slice(1,-1);row.appendChild(e);}
+      else row.appendChild(document.createTextNode(p));
+    });
+    el.appendChild(row);
+    if(li<lines.length-1) el.appendChild(document.createElement('br'));
+  });
+}
+function showReply(b,t){
+  const m=t.match(/<svg[\s\S]*?<\/svg>/i);
+  if(!m){fmtInto(b,t);return;}
+  b.textContent='';
+  const i=new Image();
+  i.style.cssText='width:100%;max-height:none;background:#fff;border-radius:12px;margin:4px 0';
+  i.src='data:image/svg+xml;charset=utf-8,'+encodeURIComponent(m[0]);
+  b.appendChild(i);
+  const bt=document.createElement('button');
+  bt.textContent='💾 Запази като PNG';
+  bt.style.cssText='display:block;margin:6px 0;padding:8px 12px;border:0;border-radius:10px;background:#2f2f2f;color:#fff;font:inherit';
+  bt.onclick=()=>{
+    const w=1080,h=Math.round(w*(i.naturalHeight||1)/(i.naturalWidth||1));
+    const c=document.createElement('canvas');c.width=w;c.height=h;
+    const x=c.getContext('2d');x.fillStyle='#fff';x.fillRect(0,0,w,h);x.drawImage(i,0,0,w,h);
+    c.toBlob(bl=>dl(URL.createObjectURL(bl),'kartina-'+Date.now()+'.png'));
+  };
+  b.appendChild(bt);
+  const rest=t.replace(m[0],'').trim();
+  if(rest){const sp=document.createElement('span');fmtInto(sp,rest);b.appendChild(sp);}
+}
+function addA(t){const b=add('assistant','');showReply(b,t);return b;}
+function render(){
+  $('#msgs').innerHTML='';
+  if(!chat.length){
+    add('sys','Здравей! Аз съм Бот. Кажи „Бот“ или ми пиши.');
+    const row=document.createElement('div'); row.className='chips';
+    [['☀️ Какво е времето днес?',1],['🎨 Нарисувай залез над морето',1],['📝 Запиши нещо','запиши ']].forEach(([l,v])=>{
+      const b=document.createElement('button'); b.type='button'; b.textContent=l;
+      b.onclick=()=>{if(v===1) send(l.replace(/^\S+\s/,'')); else {$('#in').value=v;$('#in').focus();}};
+      row.appendChild(b);
+    });
+    $('#msgs').appendChild(row);
+  }
+  chat.forEach(m=>{
+    if(m.role==='assistant') addA(m.content);
+    else add(m.role,(m.img?'📷 ':'')+m.content);
+  });
+}
+function say(t){
+  if(!cfg.speak||!window.speechSynthesis) return;
+  t=t.replace(/<svg[\s\S]*?<\/svg>/gi,' Картината е готова. ').replace(/[*`#]/g,'');
+  const u=new SpeechSynthesisUtterance(t); u.lang='bg-BG';
+  u.onstart=()=>{speaking=true;status();};
+  u.onend=u.onerror=()=>{speaking=false;status();};
+  speechSynthesis.cancel(); speechSynthesis.speak(u);
+}
+function local(t){
+  const l=t.toLowerCase().trim();
+  let m=t.trim().match(/^(запиши|запомни)[\s:,]+(.+)/i);
+  if(m){notes.push(m[2]);put('notes',notes);return 'Записах: '+m[2];}
+  if(/изтрий (всичко|бележките|записите)/.test(l)){notes=[];put('notes',notes);return 'Изтрих всички записи.';}
+  if(/изтрий (чата|разговора)/.test(l)){chat=[];saveChat();render();return 'Изтрих разговора.';}
+  if(/(покажи|прочети).*(бележките|записите)/.test(l))
+    return notes.length?'Записи:\n- '+notes.join('\n- '):'Нямам записи.';
+  return null;
+}
+function errMsg(status,txt){
+  let m=''; try{m=JSON.parse(txt).error.message||'';}catch{m=txt||'';}
+  if(status===401) return 'Грешен или изтекъл API ключ. Провери го в ⚙️ Настройки.';
+  if(/web.?search/i.test(m)) return 'Търсенето в интернет не е включено. Включи го в Console → Settings → Privacy или го изключи от ⚙️.';
+  if(status===402||/credit balance|billing/i.test(m)) return 'Няма достатъчно кредит. Добави от console.anthropic.com → Billing.';
+  if(status===429) return 'Твърде много заявки. Изчакай малко и опитай пак.';
+  if(status===529||status>=500) return 'Услугата е претоварена. Опитай след малко.';
+  return 'Грешка: '+m.slice(0,200);
+}
+
+/* Снимка към чата */
+function toData(file){
+  return new Promise((res,rej)=>{
+    const img=new Image(), url=URL.createObjectURL(file);
+    img.onload=()=>{
+      const k=Math.min(1,1280/Math.max(img.width,img.height));
+      const w=Math.round(img.width*k), h=Math.round(img.height*k);
+      const c=document.createElement('canvas'); c.width=w; c.height=h;
+      c.getContext('2d').drawImage(img,0,0,w,h);
+      URL.revokeObjectURL(url); res(c.toDataURL('image/jpeg',0.8));
+    };
+    img.onerror=rej; img.src=url;
+  });
+}
+function clearPic(){pic=null;$('#prev').style.display='none';}
+$('#att').onclick=()=>$('#file').click();
+$('#file').onchange=async e=>{
+  const f=e.target.files[0]; e.target.value=''; if(!f) return;
+  try{pic=await toData(f);$('#pimg').src=pic;$('#prev').style.display='block';}
+  catch{toast('Не успях да заредя снимката.');}
+};
+$('#px').onclick=clearPic;
+
+/* Изпращане */
+async function send(text){
+  text=(text||'').trim(); const p=pic;
+  if((!text&&!p)||busy) return;
+  if(!p){
+    const r=local(text);
+    if(r!==null){
+      chat.push({role:'user',content:text}); add('user',text);
+      chat.push({role:'assistant',content:r}); addA(r);
+      saveChat(); say(r); return;
+    }
+  }
+  if(!cfg.key){toast('Добави API ключ в ⚙️ Настройки.');$('#in').value=text;return;}
+  if(!navigator.onLine){toast('Няма интернет.');if(!p)$('#in').value=text;return;}
+  if(window.speechSynthesis) speechSynthesis.cancel();
+  const q=text||'Какво виждаш на снимката?';
+  chat.push({role:'user',content:q,img:!!p}); add('user',q,p);
+  clearPic(); busy=true; status();
+  const bubble=add('assistant',''); bubble.innerHTML='<span class="dots"><i></i><i></i><i></i></span>';
+  let full='';
+  let msgs=chat.slice(-20).map(m=>({role:m.role,content:(m.img?m.content+' [изпратена снимка]':m.content).replace(/<svg[\s\S]*?<\/svg>/gi,'[нарисувана картина]')}));
+  while(msgs.length&&msgs[0].role!=='user') msgs.shift();
+  if(p) msgs[msgs.length-1].content=[
+    {type:'image',source:{type:'base64',media_type:'image/jpeg',data:p.split(',')[1]}},
+    {type:'text',text:q}
+  ];
+  const body={model:'claude-sonnet-5-5',max_tokens:4000,stream:true,
+    system:'Ти си Бот - гласов асистент. Отговаряй на български, точно и кратко. Ако не си сигурен, кажи го честно. '
+      +'Не можеш да променяш настройките си или приложението и не твърдиш, че си го направил. '
+      +(cfg.web?'Имаш достъп до интернет чрез търсене. За време, новини, цени, резултати и други актуални неща търси, не гадай. ':'')
+      +'Ако те помоля да нарисуваш картина, лого, пейзаж или схема, отговори с един пълен SVG (<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 1080" width="1080" height="1080">...</svg>) и едно кратко изречение. '
+      +'Не можеш да създаваш истински снимки или видео с ИИ. За колажи, редакция на снимки, видео от снимки и сглобяване на клипове има бутон 🎨 Студио. '
+      +'Ако потребителят иска да запомниш нещо, кажи му да напише "запиши ...". '
+      +(cfg.instr?'Инструкции от потребителя: '+cfg.instr+'. ':'')
+      +'Записи на потребителя: '+(notes.join('; ')||'няма'),
+    messages:msgs};
+  if(cfg.web) body.tools=[{type:'web_search_20250305',name:'web_search',max_uses:3}];
+  ctl=new AbortController();
+  try{
+    const res=await fetch('https://api.anthropic.com/v1/messages',{
+      method:'POST',signal:ctl.signal,
+      headers:{'content-type':'application/json','x-api-key':cfg.key,'anthropic-version':'2023-06-01','anthropic-dangerous-direct-browser-access':'true'},
+      body:JSON.stringify(body)
+    });
+    if(!res.ok){const tx=await res.text();throw {friendly:errMsg(res.status,tx)};}
+    const rd=res.body.getReader(), dec=new TextDecoder(); let buf='';
+    while(true){
+      const {done,value}=await rd.read(); if(done)break;
+      buf+=dec.decode(value,{stream:true});
+      const lines=buf.split('\n'); buf=lines.pop();
+      for(const ln of lines){
+        if(!ln.startsWith('data: '))continue;
+        try{
+          const j=JSON.parse(ln.slice(6));
+          if(j.type==='content_block_start'){
+            const t=j.content_block&&j.content_block.type;
+            if(t==='server_tool_use') bubble.textContent=(full?full+'\n\n':'')+'🔎 търся в интернет...';
+            else if(t==='text'&&full&&!full.endsWith('\n')) full+='\n\n';
+          }
+          if(j.type==='content_block_delta'&&j.delta&&j.delta.text){
+            full+=j.delta.text;
+            const k=full.indexOf('<svg');
+            bubble.textContent=k>=0?full.slice(0,k)+'🎨 рисувам...':full;
+            $('#msgs').scrollTop=1e9;
+          }
+        }catch{}
+      }
+    }
+    if(!full) full='(няма отговор)';
+    showReply(bubble,full);
+    chat.push({role:'assistant',content:full}); saveChat(); say(full);
+  }catch(e){
+    if(e&&e.name==='AbortError'&&full){
+      showReply(bubble,full); chat.push({role:'assistant',content:full}); saveChat();
+    } else {
+      let msg;
+      if(e&&e.friendly) msg=e.friendly;
+      else if(e&&e.name==='AbortError') msg='Спряно.';
+      else if(!navigator.onLine) msg='Няма интернет.';
+      else msg='Няма връзка със сървъра. Провери интернета и опитай пак.';
+      bubble.textContent=msg; chat.pop();
+      if(!p) $('#in').value=q;
+    }
+  }
+  busy=false; ctl=null; status(); $('#msgs').scrollTop=1e9;
+}
+
+/* Глас */
+const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+function listen(){
+  if(!SR||rec) return;
+  rec=new SR(); rec.lang='bg-BG'; rec.continuous=true; rec.interimResults=false;
+  rec.onresult=e=>{
+    if(speaking) return;
+    const t=e.results[e.results.length-1][0].transcript.trim();
+    const m=t.match(/^(хей |ей )?(бот|боб|бод)(?![а-яА-Яa-zA-Z])[\s,.!:?]*(.*)$/i);
+    if(m){
+      if(m[3]) send(m[3]); else {awaiting=true;status();}
+    } else if(awaiting){
+      awaiting=false; status(); send(t);
+      if(!cfg.wake&&rec) rec.stop();
+    }
+  };
+  rec.onend=()=>{rec=null; if(cfg.wake||awaiting) setTimeout(listen,300);};
+  rec.onerror=e=>{
+    if(e.error==='not-allowed'||e.error==='service-not-allowed'){
+      cfg.wake=false; put('cfg',cfg); awaiting=false; status();
+      toast('Няма достъп до микрофона. Разреши го в настройките на сайта.');
+    }
+  };
+  try{rec.start();}catch{}
+}
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&cfg.wake&&!rec) listen();});
+$('#mic').onclick=()=>{
+  if(awaiting){awaiting=false;status();if(!cfg.wake&&rec)rec.stop();return;}
+  awaiting=true; status(); if(!rec) listen();
+};
+$('#ear').onclick=()=>{
+  cfg.wake=!cfg.wake; put('cfg',cfg);
+  if(cfg.wake) listen(); else if(rec&&!awaiting) rec.stop();
+  status();
+};
+$('#spk').onclick=()=>{
+  if(speaking){speechSynthesis.cancel();speaking=false;status();return;}
+  cfg.speak=!cfg.speak; put('cfg',cfg); status();
+};
+
+/* Интерфейс */
+$('#del').onclick=()=>{if(confirm('Да изтрия ли целия чат?')){chat=[];saveChat();render();toast('Чатът е изтрит.');}};
+$('#f').onsubmit=e=>{
+  e.preventDefault();
+  if(busy){if(ctl)ctl.abort();return;}
+  const t=$('#in').value;$('#in').value='';$('#in').style.height='auto';send(t);
+};
+$('#in').onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();$('#f').requestSubmit();}};
+$('#in').oninput=e=>{e.target.style.height='auto';e.target.style.height=e.target.scrollHeight+'px';};
+$('#gear').onclick=()=>{
+  $('#key').value=cfg.key; $('#instr').value=cfg.instr;
+  $('#wake').checked=cfg.wake; $('#speak').checked=cfg.speak; $('#web').checked=cfg.web;
+  $('#set').style.display='flex';
+};
+$('#dn').onclick=()=>{if(confirm('Да изтрия ли всички записи?')){notes=[];put('notes',notes);toast('Записите са изтрити.');}};
+$('#save').onclick=()=>{
+  cfg={key:$('#key').value.trim(),instr:$('#instr').value.trim(),wake:$('#wake').checked,speak:$('#speak').checked,web:$('#web').checked};
+  put('cfg',cfg); $('#set').style.display='none';
+  if(cfg.wake) listen(); else if(rec&&!awaiting) rec.stop();
+  status(); toast('Запазено.');
+};
+$('#set').onclick=e=>{if(e.target.id==='set')$('#set').style.display='none';};
+
+/* Инсталиране и икони */
+window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();dip=e;$('#inst').style.display='block';});
+window.addEventListener('appinstalled',()=>{dip=null;$('#inst').style.display='none';toast('Инсталирано!');});
+$('#inst').onclick=async()=>{if(!dip)return;dip.prompt();try{await dip.userChoice;}catch{}dip=null;$('#inst').style.display='none';};
+function iconPng(s){
+  const c=document.createElement('canvas');c.width=c.height=s;const x=c.getContext('2d'),u=s/100;
+  x.fillStyle='#212121';x.fillRect(0,0,s,s);
+  x.fillStyle='#fff';x.beginPath();x.roundRect(27*u,34*u,46*u,36*u,9*u);x.fill();
+  x.fillRect(48.5*u,22*u,3*u,12*u);x.beginPath();x.arc(50*u,21*u,4*u,0,7);x.fill();
+  x.fillStyle='#212121';
+  x.beginPath();x.arc(40*u,50*u,5*u,0,7);x.fill();
+  x.beginPath();x.arc(60*u,50*u,5*u,0,7);x.fill();
+  x.fillRect(41*u,60*u,18*u,3*u);
+  return c;
+}
+$('#icons').onclick=()=>{
+  [192,512].forEach((s,i)=>setTimeout(()=>iconPng(s).toBlob(b=>dl(URL.createObjectURL(b),'icon-'+s+'.png')),i*700));
+  toast('Свалям icon-192.png и icon-512.png');
+};
+
+/* ===== СТУДИО ===== */
+const cv=$('#cv');
+let photos=[], sel=0, tab='col', seed=Math.floor(Math.random()*1e6), clips=[];
+let vblob=null,vurl=null,vext='webm',rendering=false,AC=null,AD=null;
+const E0={b:100,c:100,s:100,blur:0,sep:0,gray:0,vig:false};
+const E=Object.assign({rot:0,sq:false,txt:''},E0);
+const PRE={orig:{},bright:{b:110,c:108,s:128},bw:{gray:100,c:115},retro:{sep:65,c:95,b:105,s:90,vig:true},drama:{b:95,c:135,s:112,vig:true}};
+
+function hint(t){$('#hint').textContent=t;return false;}
+function ev(n){return Math.round(n/2)*2;}
+function dims(long){
+  const [a,b]=$('#asp').value.split(':').map(Number);
+  return a>=b?[ev(long),ev(long*b/a)]:[ev(long*a/b),ev(long)];
+}
+function cover(x,im,X,Y,w,h,r){
+  const iw=im.videoWidth||im.width, ih=im.videoHeight||im.height;
+  if(!iw||!ih) return;
+  const sc=Math.max(w/iw,h/ih), sw=w/sc, sh=h/sc;
+  x.save();
+  if(r&&x.roundRect){x.beginPath();x.roundRect(X,Y,w,h,r);x.clip();}
+  x.drawImage(im,(iw-sw)/2,(ih-sh)/2,sw,sh,X,Y,w,h);
+  x.restore();
+}
+function trayDraw(){
+  const t=$('#tray'); t.innerHTML='';
+  photos.forEach((im,i)=>{
+    const d=document.createElement('div'); d.className='th'+(i===sel?' sel':'');
+    const m=document.createElement('img'); m.src=im.src;
+    m.onclick=()=>{sel=i;trayDraw();if(tab==='edit')run();};
+    const b=document.createElement('button'); b.textContent='×';
+    b.onclick=e=>{e.stopPropagation();photos.splice(i,1);sel=Math.max(0,Math.min(sel,photos.length-1));trayDraw();run();};
+    d.append(m,b); t.appendChild(d);
+  });
+}
+function drawCollage(){
+  if(!photos.length) return hint('Добави снимки с ➕ Снимки');
+  const [W,H]=dims(1080), g=+$('#cgap').value, n=photos.length;
+  cv.width=W; cv.height=H; const x=cv.getContext('2d');
+  x.fillStyle=$('#cbg').value; x.fillRect(0,0,W,H);
+  const cols=Math.max(1,Math.min(n,Math.round(Math.sqrt(n*W/H)))), rows=Math.ceil(n/cols);
+  const cw=(W-g*(cols+1))/cols, ch=(H-g*(rows+1))/rows;
+  photos.forEach((im,i)=>{
+    const r=Math.floor(i/cols), c=i%cols;
+    const inRow=r===rows-1?n-(rows-1)*cols:cols, off=(cols-inRow)*(cw+g)/2;
+    cover(x,im,g+off+c*(cw+g),g+r*(ch+g),cw,ch,g>0?14:0);
+  });
+  return true;
+}
+function drawEdit(){
+  const img=photos[sel]; if(!img) return hint('Добави снимка с ➕ Снимки');
+  let sx=0,sy=0,sw=img.width,sh=img.height;
+  if(E.sq){const m=Math.min(sw,sh);sx=(sw-m)/2;sy=(sh-m)/2;sw=sh=m;}
+  const k=Math.min(1,1600/Math.max(sw,sh)), dw=Math.round(sw*k), dh=Math.round(sh*k);
+  const odd=E.rot%2===1; cv.width=odd?dh:dw; cv.height=odd?dw:dh;
+  const x=cv.getContext('2d');
+  x.save(); x.translate(cv.width/2,cv.height/2); x.rotate(E.rot*Math.PI/2);
+  x.filter='brightness('+E.b+'%) contrast('+E.c+'%) saturate('+E.s+'%) blur('+E.blur+'px) sepia('+E.sep+'%) grayscale('+E.gray+'%)';
+  x.drawImage(img,sx,sy,sw,sh,-dw/2,-dh/2,dw,dh);
+  x.restore();
+  if(E.vig){
+    const g=x.createRadialGradient(cv.width/2,cv.height/2,Math.min(cv.width,cv.height)*.35,cv.width/2,cv.height/2,Math.max(cv.width,cv.height)*.75);
+    g.addColorStop(0,'rgba(0,0,0,0)'); g.addColorStop(1,'rgba(0,0,0,.65)');
+    x.fillStyle=g; x.fillRect(0,0,cv.width,cv.height);
+  }
+  if(E.txt){
+    const fs=Math.round(cv.width/14);
+    x.font='bold '+fs+'px system-ui'; x.textAlign='center'; x.fillStyle='#fff';
+    x.shadowColor='rgba(0,0,0,.7)'; x.shadowBlur=fs/4;
+    x.fillText(E.txt,cv.width/2,cv.height-fs*.8); x.shadowBlur=0;
+  }
+  return true;
+}
+const STY={
+  'Залез':{sky:['#2b1055','#c2417a','#ff9e5e','#ffe3a8'],sun:'#fff1c9',mt:['#7a3a72','#4a2358','#22123b'],sea:1},
+  'Планина':{sky:['#4f9bff','#a9d4ff','#f2faff'],sun:'#fffbe6',mt:['#a5bdd1','#6f8ca6','#37566f'],sea:0},
+  'Нощ':{sky:['#040a22','#0e1f50','#2a4382'],sun:'#f4f7ff',mt:['#1a2a55','#0e1a3a','#060d20'],stars:1,sea:1},
+  'Есен':{sky:['#f2a65a','#f7d08a','#fff2d2'],sun:'#fffaf0',mt:['#d08a46','#9a5a2a','#55301a'],sea:0},
+  'Море':{sky:['#2f74e0','#86c8ff','#eaf8ff'],sun:'#ffffff',mt:['#7aa7c7','#4b7899'],sea:1}
+};
+function ridge(x,W,H,y0,amp,col,R){
+  const p=[R()*9,R()*9,R()*9]; x.beginPath(); x.moveTo(0,H);
+  for(let i=0;i<=W;i+=6){
+    const t=i/W;
+    x.lineTo(i,y0-amp*(.55+.3*Math.sin(t*3.1+p[0])+.18*Math.sin(t*8+p[1])+.08*Math.sin(t*21+p[2])));
+  }
+  x.lineTo(W,H); x.closePath(); x.fillStyle=col; x.fill();
+}
+function drawLand(){
+  const S=STY[$('#lsty').value]||STY['Залез'], [W,H]=dims(1080);
+  cv.width=W; cv.height=H; const x=cv.getContext('2d');
+  let s=seed; const R=()=>(s=s*16807%2147483647)/2147483647;
+  const hz=H*(.58+R()*.08);
+  let g=x.createLinearGradient(0,0,0,hz);
+  S.sky.forEach((c,i)=>g.addColorStop(i/(S.sky.length-1),c));
+  x.fillStyle=g; x.fillRect(0,0,W,H);
+  if(S.stars){x.fillStyle='#fff';for(let i=0;i<220;i++){x.globalAlpha=.3+R()*.7;x.fillRect(R()*W,R()*hz*.85,1+R()*1.5,1+R()*1.5);}x.globalAlpha=1;}
+  const sx=W*(.25+R()*.5), sy=hz-H*(.08+R()*.18), sr=W*.06;
+  g=x.createRadialGradient(sx,sy,0,sx,sy,sr*6);
+  g.addColorStop(0,S.sun+'ff'); g.addColorStop(.2,S.sun+'aa'); g.addColorStop(1,S.sun+'00');
+  x.fillStyle=g; x.fillRect(0,0,W,H);
+  x.fillStyle=S.sun; x.beginPath(); x.arc(sx,sy,sr,0,7); x.fill();
+  x.filter='blur(14px)'; x.fillStyle=S.stars?'rgba(120,140,200,.25)':'rgba(255,255,255,.3)';
+  for(let i=0;i<5;i++){x.beginPath();x.ellipse(R()*W,H*(.08+R()*.3),W*(.1+R()*.15),H*(.02+R()*.03),0,0,7);x.fill();}
+  x.filter='none';
+  S.mt.forEach((c,i)=>ridge(x,W,H,hz+i*H*.035,H*(.2-.03*i),c,R));
+  if(S.sea){
+    g=x.createLinearGradient(0,hz,0,H);
+    g.addColorStop(0,S.sky[S.sky.length-2]); g.addColorStop(1,S.mt[S.mt.length-1]);
+    x.fillStyle=g; x.fillRect(0,hz,W,H-hz);
+    x.fillStyle=S.sun;
+    for(let i=0;i<45;i++){
+      const y=hz+8+R()*(H-hz-8), k=1-(y-hz)/(H-hz)*.4, w=(60+R()*220)*k;
+      x.globalAlpha=.08+R()*.25; x.fillRect(sx+(R()-.5)*70-w/2,y,w,2+R()*3);
+    }
+    x.globalAlpha=1;
+  }
+  return true;
+}
+function run(){
+  if(tab==='vid'||tab==='clip') return;
+  $('#vd').style.display='none'; cv.style.display='block'; hint('');
+  ({col:drawCollage,edit:drawEdit,land:drawLand})[tab]();
+}
+function vf(x,W,H,im,p,kb){
+  const sc=Math.max(W/im.width,H/im.height)*(kb?1+.12*p:1), dw=im.width*sc, dh=im.height*sc;
+  x.drawImage(im,(W-dw)/2,(H-dh)/2,dw,dh);
+}
+function pickMime(){
+  return ['video/mp4;codecs=avc1.42E01E','video/mp4','video/webm;codecs=vp9','video/webm;codecs=vp8','video/webm'].find(t=>MediaRecorder.isTypeSupported(t));
+}
+function finishVideo(mime,ch){
+  vblob=new Blob(ch,{type:mime.split(';')[0]}); vext=mime.includes('mp4')?'mp4':'webm';
+  if(vurl) URL.revokeObjectURL(vurl);
+  vurl=URL.createObjectURL(vblob);
+  const vd=$('#vd'); vd.src=vurl; vd.style.display='block'; cv.style.display='none';
+  hint('Готово! Натисни 💾 Запази.'); rendering=false; $('#gen').disabled=false;
+}
+function failVideo(m){hint(m);rendering=false;$('#gen').disabled=false;return false;}
+async function makeVideo(){
+  if(rendering) return;
+  if(!photos.length) return hint('Добави снимки с ➕ Снимки');
+  if(!window.MediaRecorder||!cv.captureStream) return hint('Този браузър не поддържа запис на видео.');
+  const mime=pickMime(); if(!mime) return hint('Няма поддържан видео формат.');
+  const D=+$('#vdur').value, kb=$('#vkb').checked, ttl=$('#vtxt').value.trim();
+  const [W,H]=dims(720); cv.width=W; cv.height=H;
+  $('#vd').style.display='none'; cv.style.display='block';
+  const x=cv.getContext('2d');
+  const frame=el=>{
+    const per=D*1000/photos.length, i=Math.min(photos.length-1,Math.floor(el/per)), lp=Math.min(el-i*per,per), fade=Math.min(800,per/2);
+    x.globalAlpha=1; x.fillStyle='#000'; x.fillRect(0,0,W,H);
+    vf(x,W,H,photos[i],lp/per,kb);
+    if(i<photos.length-1&&lp>per-fade){x.globalAlpha=(lp-(per-fade))/fade;vf(x,W,H,photos[i+1],0,kb);x.globalAlpha=1;}
+    if(ttl){const fs=Math.round(W/16);x.font='bold '+fs+'px system-ui';x.textAlign='center';x.fillStyle='#fff';x.shadowColor='rgba(0,0,0,.7)';x.shadowBlur=fs/3;x.fillText(ttl,W/2,H-fs*1.2);x.shadowBlur=0;}
+  };
+  rendering=true; $('#gen').disabled=true;
+  try{
+    frame(0);
+    const rc=new MediaRecorder(cv.captureStream(30),{mimeType:mime,videoBitsPerSecond:4000000});
+    const ch=[]; rc.ondataavailable=e=>{if(e.data.size)ch.push(e.data);};
+    const stopped=new Promise(r=>{rc.onstop=r;});
+    rc.start(); const t0=performance.now();
+    await new Promise(res=>{
+      const f=()=>{
+        const el=performance.now()-t0;
+        if(el>=D*1000){res();return;}
+        frame(el); hint('Записвам... още '+Math.ceil(D-el/1000)+' с'); requestAnimationFrame(f);
+      };
+      f();
+    });
+    rc.stop(); await stopped; finishVideo(mime,ch);
+  }catch(e){failVideo('Грешка при записа на видеото.');}
+}
+/* Сглобяване на клипове */
+function clipsDraw(){
+  const l=$('#clist'); l.innerHTML=''; let tot=0;
+  clips.forEach((c,i)=>{
+    tot+=c.dur;
+    const r=document.createElement('div'); r.className='cr';
+    const s=document.createElement('span'); s.textContent=(i+1)+'. '+c.name+' ('+c.dur.toFixed(1)+' с)';
+    const u=document.createElement('button'); u.textContent='↑';
+    u.onclick=()=>{if(i>0){[clips[i-1],clips[i]]=[clips[i],clips[i-1]];clipsDraw();}};
+    const b=document.createElement('button'); b.textContent='×';
+    b.onclick=()=>{URL.revokeObjectURL(c.url);clips.splice(i,1);clipsDraw();};
+    r.append(s,u,b); l.appendChild(r);
+  });
+  $('#ctot').textContent=clips.length?'Общо: '+tot.toFixed(1)+' с'+(tot>30?' (ще се вземат първите 30 с)':''):'';
+}
+$('#addc').onclick=()=>$('#cfiles').click();
+$('#cfiles').onchange=async e=>{
+  for(const f of e.target.files){
+    if(clips.length>=8) break;
+    await new Promise(r=>{
+      const v=document.createElement('video'); v.preload='auto'; v.playsInline=true; v.src=URL.createObjectURL(f);
+      v.onloadedmetadata=()=>{if(isFinite(v.duration)&&v.duration>0) clips.push({name:f.name.slice(0,22),url:v.src,el:v,dur:v.duration}); r();};
+      v.onerror=r;
+    });
+  }
+  e.target.value=''; clipsDraw();
+};
+async function makeClips(){
+  if(rendering) return;
+  if(!clips.length) return hint('Добави клипове с 🎞️');
+  if(!window.MediaRecorder||!cv.captureStream) return hint('Този браузър не поддържа запис на видео.');
+  const mime=pickMime(); if(!mime) return hint('Няма поддържан видео формат.');
+  const [W,H]=dims(720); cv.width=W; cv.height=H;
+  $('#vd').style.display='none'; cv.style.display='block';
+  const x=cv.getContext('2d'), fade=$('#cfade').checked, ttl=$('#ctxt').value.trim();
+  const total=Math.min(30,clips.reduce((a,c)=>a+c.dur,0));
+  rendering=true; $('#gen').disabled=true;
+  try{
+    const tracks=[...cv.captureStream(30).getVideoTracks()];
+    try{
+      if(!AC){AC=new (window.AudioContext||window.webkitAudioContext)();AD=AC.createMediaStreamDestination();}
+      await AC.resume();
+      clips.forEach(c=>{if(!c.node){c.node=AC.createMediaElementSource(c.el);c.node.connect(AD);}});
+      tracks.push(...AD.stream.getAudioTracks());
+    }catch{}
+    const rc=new MediaRecorder(new MediaStream(tracks),{mimeType:mime,videoBitsPerSecond:4000000});
+    const ch=[]; rc.ondataavailable=e=>{if(e.data.size)ch.push(e.data);};
+    const stopped=new Promise(r=>{rc.onstop=r;});
+    x.fillStyle='#000'; x.fillRect(0,0,W,H);
+    rc.start(); let used=0;
+    for(const c of clips){
+      const room=30-used; if(room<=.2) break;
+      const len=Math.min(c.dur,room);
+      c.el.currentTime=0;
+      try{await c.el.play();}catch{c.el.muted=true;try{await c.el.play();}catch{continue;}}
+      const t0=performance.now();
+      await new Promise(res=>{
+        const f=()=>{
+          const t=(performance.now()-t0)/1000;
+          if(t>=len||c.el.ended){res();return;}
+          x.globalAlpha=1; x.fillStyle='#000'; x.fillRect(0,0,W,H);
+          cover(x,c.el,0,0,W,H,0);
+          if(fade){
+            const a=Math.max(0,1-t/.3,1-(len-t)/.3);
+            if(a>0){x.globalAlpha=Math.min(1,a);x.fillStyle='#000';x.fillRect(0,0,W,H);x.globalAlpha=1;}
+          }
+          if(ttl&&used+t<3){
+            const fs=Math.round(W/16);x.font='bold '+fs+'px system-ui';x.textAlign='center';x.fillStyle='#fff';
+            x.shadowColor='rgba(0,0,0,.7)';x.shadowBlur=fs/3;x.fillText(ttl,W/2,H-fs*1.2);x.shadowBlur=0;
+          }
+          hint('Записвам... още '+Math.ceil(total-used-t)+' с');
+          requestAnimationFrame(f);
+        };
+        f();
+      });
+      c.el.pause(); used+=len;
+    }
+    rc.stop(); await stopped; finishVideo(mime,ch);
+  }catch(e){failVideo('Грешка при сглобяването на клиповете.');}
+}
+function syncE(){
+  $$('#p-edit [data-k]').forEach(el=>{
+    const v=E[el.dataset.k];
+    if(el.type==='checkbox') el.checked=!!v; else el.value=v;
+  });
+}
+function saveOut(){
+  if($('#vd').style.display==='block'&&vurl){dl(vurl,'video-'+Date.now()+'.'+vext);return;}
+  cv.toBlob(b=>dl(URL.createObjectURL(b),'bot-'+Date.now()+'.png'),'image/png');
+}
+async function shareOut(){
+  let blob,name;
+  if($('#vd').style.display==='block'&&vblob){blob=vblob;name='video.'+vext;}
+  else{blob=await new Promise(r=>cv.toBlob(r,'image/png'));name='bot.png';}
+  const f=new File([blob],name,{type:blob.type});
+  if(navigator.canShare&&navigator.canShare({files:[f]})){try{await navigator.share({files:[f]});}catch{}}
+  else saveOut();
+}
+
+$('#art').onclick=()=>{$('#stu').style.display='flex';run();};
+$('#sback').onclick=()=>{$('#stu').style.display='none';};
+$('#addp').onclick=()=>$('#files').click();
+$('#files').onchange=async e=>{
+  for(const f of e.target.files){
+    if(photos.length>=12) break;
+    await new Promise(r=>{const im=new Image();im.onload=()=>{photos.push(im);r();};im.onerror=r;im.src=URL.createObjectURL(f);});
+  }
+  e.target.value=''; sel=Math.min(sel,Math.max(0,photos.length-1)); trayDraw(); run();
+};
+$$('.tabs button').forEach(b=>b.onclick=()=>{
+  tab=b.dataset.t;
+  $$('.tabs button').forEach(x=>x.classList.toggle('on',x===b));
+  $$('.pn').forEach(p=>p.classList.toggle('on',p.id==='p-'+tab));
+  if(tab==='vid') hint('Натисни „Създай“, за да запиша видеото от снимките.');
+  if(tab==='clip') hint('Добави клипове и натисни „Създай“.');
+  run();
+});
+$('#stu').addEventListener('input',e=>{
+  const el=e.target,k=el.dataset.k;
+  if(k) E[k]=el.type==='checkbox'?el.checked:el.type==='text'?el.value:+el.value;
+  if(el.id==='vdur') $('#vdv').textContent=el.value+' с';
+  run();
+});
+$$('#pre button').forEach(b=>b.onclick=()=>{Object.assign(E,E0,PRE[b.dataset.p]);syncE();run();});
+$('#rot').onclick=()=>{E.rot=(E.rot+1)%4;run();};
+$('#lnew').onclick=()=>{seed=Math.floor(Math.random()*1e6);run();};
+$('#ladd').onclick=()=>{
+  if(tab!=='land') return;
+  if(photos.length>=12) return hint('Максимум 12 снимки.');
+  const im=new Image();
+  im.onload=()=>{photos.push(im);sel=photos.length-1;trayDraw();hint('Добавено към снимките.');};
+  im.src=cv.toDataURL('image/jpeg',.92);
+};
+$('#gen').onclick=()=>{if(tab==='vid') makeVideo(); else if(tab==='clip') makeClips(); else run();};
+$('#sv').onclick=saveOut;
+$('#shr').onclick=shareOut;
+
+render(); status();
+if(navigator.storage&&navigator.storage.persist) navigator.storage.persist();
+if('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(()=>{});
+if(cfg.wake) document.body.addEventListener('click',listen,{once:true});
+</script>
+<script>
+/* Вграден Lip-Sync модул — файлът е самостоятелен. */
+/* AI Lip-Sync Studio add-on for Бот. Requires lipsync_server.py on the same origin. */
+(() => {
+  'use strict';
+  const MODEL = 'fal-ai/sync-lipsync/v3/image-to-video';
+  const API = '';
+  const $ = (s, r = document) => r.querySelector(s);
+  const make = (tag, attrs = {}, html = '') => {
+    const e = document.createElement(tag);
+    Object.entries(attrs).forEach(([k, v]) => {
+      if (k === 'class') e.className = v;
+      else if (k === 'text') e.textContent = v;
+      else e.setAttribute(k, v);
+    });
+    if (html) e.innerHTML = html;
+    return e;
+  };
+
+  const tabBar = $('.tabs');
+  const studio = $('#stu');
+  const clipPanel = $('#p-clip');
+  if (!tabBar || !studio || !clipPanel) return;
+
+  const css = make('style');
+  css.textContent = `
+    #stu.lipsync-mode #tray,#stu.lipsync-mode>.bar{display:none!important}
+    #p-lipsync{gap:12px}
+    #p-lipsync .ls-card{background:#292929;border:1px solid #3b3b3b;border-radius:14px;padding:13px;display:flex;flex-direction:column;gap:9px}
+    #p-lipsync .ls-title{font-size:15px;font-weight:650}
+    #p-lipsync .ls-muted{font-size:13px;color:#aaa;line-height:1.45}
+    #p-lipsync .ls-file{display:block;width:100%;padding:12px;border-radius:10px;background:#353535;color:#fff;border:1px dashed #666;font:inherit}
+    #p-lipsync .ls-preview{width:100%;max-height:300px;object-fit:contain;background:#111;border-radius:10px;display:none}
+    #p-lipsync audio{width:100%;display:none}
+    #p-lipsync .ls-consent{display:flex;align-items:flex-start;gap:9px;font-size:13px;color:#ddd}
+    #p-lipsync .ls-consent input{margin-top:4px;flex-shrink:0}
+    #p-lipsync .ls-action{width:100%;border:0;border-radius:11px;padding:13px;background:#fff;color:#111;font:inherit;font-weight:700}
+    #p-lipsync .ls-action:disabled{opacity:.45}
+    #p-lipsync .ls-status{font-size:14px;color:#ddd;min-height:22px;text-align:center;white-space:pre-wrap}
+    #p-lipsync .ls-result{display:none;flex-direction:column;gap:10px}
+    #p-lipsync video{width:100%;max-height:65dvh;background:#000;border-radius:12px}
+    #p-lipsync .ls-download{display:block;text-align:center;text-decoration:none;background:#333;color:#fff;border-radius:10px;padding:12px}
+    #p-lipsync .ls-cost{font-size:12px;color:#999}
+  `;
+  document.head.appendChild(css);
+
+  const tab = make('button', { type: 'button', 'data-t': 'lipsync', text: '🎤 Lip-Sync' });
+  tabBar.insertBefore(tab, tabBar.firstChild);
+  const panel = make('div', { id: 'p-lipsync', class: 'pn' });
+  panel.innerHTML = `
+    <div class="ls-card">
+      <div class="ls-title">1. Снимка на лицето</div>
+      <div class="ls-muted">Качи ясна снимка, на която лицето е фронтално и добре осветено. За вертикално видео снимката се кадрира автоматично във формат 9:16.</div>
+      <input class="ls-file" id="ls-image" type="file" accept="image/jpeg,image/png,image/webp">
+      <img class="ls-preview" id="ls-image-preview" alt="Преглед на снимката за Lip-Sync">
+    </div>
+    <div class="ls-card">
+      <div class="ls-title">2. Твоята песен</div>
+      <div class="ls-muted">Качи MP3, WAV, M4A, AAC или OGG. Готовото видео ще следва продължителността на аудиото.</div>
+      <input class="ls-file" id="ls-audio" type="file" accept="audio/*,.mp3,.wav,.m4a,.aac,.ogg">
+      <audio id="ls-audio-preview" controls></audio>
+      <div class="ls-muted" id="ls-audio-name"></div>
+    </div>
+    <div class="ls-card">
+      <div class="ls-title">3. Генериране</div>
+      <label class="ls-consent"><input id="ls-consent" type="checkbox"><span>Потвърждавам, че имам право да използвам тази снимка и този аудиозапис, и давам съгласие файловете да бъдат изпратени към AI услугата за създаване на видеото.</span></label>
+      <button class="ls-action" id="ls-generate" type="button" disabled>✨ Създай реалистично Lip-Sync видео</button>
+      <div class="ls-status" id="ls-status" aria-live="polite">Първо избери снимка и песен.</div>
+      <div class="ls-cost">AI генерирането е платена услуга на fal.ai. Цената се начислява според дължината на видеото.</div>
+    </div>
+    <div class="ls-card ls-result" id="ls-result">
+      <div class="ls-title">Готово видео · 9:16</div>
+      <video id="ls-video" controls playsinline></video>
+      <a class="ls-download" id="ls-download" href="#" target="_blank" rel="noopener">⬇️ Изтегли готовото видео</a>
+    </div>
+  `;
+  clipPanel.insertAdjacentElement('afterend', panel);
+
+  const imageInput = $('#ls-image');
+  const audioInput = $('#ls-audio');
+  const imagePreview = $('#ls-image-preview');
+  const audioPreview = $('#ls-audio-preview');
+  const audioName = $('#ls-audio-name');
+  const consent = $('#ls-consent');
+  const generate = $('#ls-generate');
+  const status = $('#ls-status');
+  const resultBox = $('#ls-result');
+  const video = $('#ls-video');
+  const download = $('#ls-download');
+  let imageData = null;
+  let audioData = null;
+  let audioObjectUrl = null;
+  let busy = false;
+  let pollAbort = false;
+
+  function setStatus(s) { status.textContent = s; }
+  function updateButton() { generate.disabled = busy || !imageData || !audioData || !consent.checked; }
+  function dataUrl(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = reject;
+      reader.readAsDataURL(file);
+    });
+  }
+  function portraitJpeg(file) {
+    return new Promise((resolve, reject) => {
+      const url = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const W = 720, H = 1280;
+          const scale = Math.max(W / img.naturalWidth, H / img.naturalHeight);
+          const sw = W / scale, sh = H / scale;
+          const sx = (img.naturalWidth - sw) / 2;
+          const sy = (img.naturalHeight - sh) / 2;
+          const canvas = document.createElement('canvas');
+          canvas.width = W; canvas.height = H;
+          const ctx = canvas.getContext('2d');
+          ctx.drawImage(img, sx, sy, sw, sh, 0, 0, W, H);
+          URL.revokeObjectURL(url);
+          resolve(canvas.toDataURL('image/jpeg', 0.9));
+        } catch (e) { URL.revokeObjectURL(url); reject(e); }
+      };
+      img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('Неуспешно зареждане на снимката.')); };
+      img.src = url;
+    });
+  }
+  function delay(ms) { return new Promise(r => setTimeout(r, ms)); }
+  async function api(path, options = {}) {
+    const response = await fetch(API + path, options);
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error || `Сървърна грешка (${response.status})`);
+    return data;
+  }
+
+  imageInput.addEventListener('change', async () => {
+    imageData = null;
+    const f = imageInput.files && imageInput.files[0];
+    if (!f) { imagePreview.style.display = 'none'; updateButton(); return; }
+    if (!/^image\/(jpeg|png|webp)$/.test(f.type)) {
+      setStatus('Използвай JPG, PNG или WebP снимка.'); imageInput.value = ''; updateButton(); return;
+    }
+    if (f.size > 10 * 1024 * 1024) {
+      setStatus('Снимката трябва да е до 10 MB.'); imageInput.value = ''; updateButton(); return;
+    }
+    try {
+      imageData = await portraitJpeg(f);
+      imagePreview.src = imageData;
+      imagePreview.style.display = 'block';
+      setStatus('Снимката е готова.');
+    } catch (e) { setStatus(e.message); }
+    updateButton();
+  });
+
+  audioInput.addEventListener('change', async () => {
+    audioData = null;
+    const f = audioInput.files && audioInput.files[0];
+    if (!f) { audioPreview.style.display = 'none'; audioName.textContent = ''; updateButton(); return; }
+    if (f.size > 18 * 1024 * 1024) {
+      setStatus('Аудиофайлът трябва да е до 18 MB.'); audioInput.value = ''; updateButton(); return;
+    }
+    if (audioObjectUrl) URL.revokeObjectURL(audioObjectUrl);
+    audioObjectUrl = URL.createObjectURL(f);
+    audioPreview.src = audioObjectUrl;
+    audioPreview.style.display = 'block';
+    audioName.textContent = `${f.name} · ${(f.size / 1024 / 1024).toFixed(1)} MB`;
+    try {
+      audioData = await dataUrl(f);
+      setStatus('Песента е готова.');
+    } catch { setStatus('Не успях да прочета аудиофайла.'); }
+    updateButton();
+  });
+  consent.addEventListener('change', updateButton);
+
+  async function poll(requestId) {
+    const started = Date.now();
+    while (!pollAbort && Date.now() - started < 25 * 60 * 1000) {
+      const s = await api(`/api/lipsync/status?id=${encodeURIComponent(requestId)}`);
+      const st = String(s.status || '').toUpperCase();
+      if (st === 'COMPLETED') {
+        setStatus('Генерирането приключи. Подготвям видеото…');
+        const r = await api(`/api/lipsync/result?id=${encodeURIComponent(requestId)}`);
+        if (!r.video_url) throw new Error('Услугата не върна видео файл.');
+        video.src = r.video_url;
+        download.href = `/api/lipsync/download?id=${encodeURIComponent(requestId)}`;
+        resultBox.style.display = 'flex';
+        setStatus('Готово! Можеш да гледаш и изтеглиш видеото.');
+        return;
+      }
+      if (st === 'FAILED') throw new Error(s.error || 'AI генерирането не успя. Опитай с друга снимка или песен.');
+      setStatus(st === 'IN_PROGRESS' ? 'AI обработва снимката и песента…' : 'Заявката е в опашката. Изчаквам свободен AI ресурс…');
+      await delay(4000);
+    }
+    if (pollAbort) throw new Error('Генерирането е прекъснато.');
+    throw new Error('Обработката отне твърде дълго. Провери отново след малко.');
+  }
+
+  generate.addEventListener('click', async () => {
+    if (busy || !imageData || !audioData || !consent.checked) return;
+    busy = true; pollAbort = false; updateButton();
+    resultBox.style.display = 'none'; video.removeAttribute('src');
+    setStatus('Изпращам снимката и песента към AI услугата…');
+    try {
+      const submitted = await api('/api/lipsync', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ image_data: imageData, audio_data: audioData })
+      });
+      if (!submitted.request_id) throw new Error('Не получих номер на заявката от AI услугата.');
+      setStatus('Заявката е приета. Стартира AI генерирането…');
+      await poll(submitted.request_id);
+    } catch (e) {
+      setStatus(`Неуспешно генериране: ${e.message}`);
+    } finally { busy = false; updateButton(); }
+  });
+
+  tab.addEventListener('click', () => {
+    tabBar.querySelectorAll('button').forEach(b => b.classList.toggle('on', b === tab));
+    studio.querySelectorAll('.pn').forEach(p => p.classList.toggle('on', p === panel));
+    studio.classList.add('lipsync-mode');
+    $('#cv').style.display = 'none'; $('#vd').style.display = 'none';
+    setStatus('Избери снимка и песен, за да започнеш.');
+  });
+  tabBar.addEventListener('click', e => {
+    if (e.target !== tab) studio.classList.remove('lipsync-mode');
+  });
+
+  api('/api/health').then(h => {
+    if (!h.fal_configured) setStatus('Сървърът е открит, но липсва FAL_KEY. Настрой ключа на сървъра, за да генерираш видео.');
+  }).catch(() => setStatus('Не откривам Lip-Sync сървъра. Стартирай lipsync_server.py и отвори приложението през него.'));
+})();
+
+</script>
+</body>
+</html>
