@@ -150,6 +150,24 @@
       line-height:1.5;
       white-space:pre-wrap
     }
+    #p-lipsync .ls-trim {
+      display:none;
+      gap:8px;
+      padding:12px;
+      background:#202020;
+      border-radius:10px
+    }
+    #p-lipsync .ls-trim input[type=range] {
+      width:100%;
+      accent-color:#fff
+    }
+    #p-lipsync .ls-trim-label {
+      display:flex;
+      justify-content:space-between;
+      gap:8px;
+      font-size:13px;
+      color:#ddd
+    }
   `;
 
   document.head.appendChild(css);
@@ -184,12 +202,36 @@
       <div class="ls-title">2. Твоята песен</div>
       <div class="ls-muted">
         Качи MP3, WAV, M4A, AAC или OGG.
-        Максималната продължителност е 15 секунди.
+        Можеш да избереш откъс от цялата песен.
+        Sync Labs приема максимум 15 секунди.
       </div>
+
       <input class="ls-file" id="ls-audio"
         type="file" accept="audio/*,.mp3,.wav,.m4a,.aac,.ogg">
+
       <audio id="ls-audio-preview" controls></audio>
       <div class="ls-muted" id="ls-audio-name"></div>
+
+      <div class="ls-trim" id="ls-trim">
+        <div class="ls-title">Избери откъс от песента</div>
+
+        <div class="ls-muted">
+          Премести плъзгача, за да избереш откъде да започнат
+          15-те секунди.
+        </div>
+
+        <input id="ls-start" type="range"
+          min="0" max="0" step="0.1" value="0">
+
+        <div class="ls-trim-label">
+          <span id="ls-start-label">Начало: 0.0 сек.</span>
+          <span id="ls-end-label">Край: 15.0 сек.</span>
+        </div>
+
+        <div class="ls-muted" id="ls-trim-status">
+          Подготвям откъса…
+        </div>
+      </div>
     </div>
 
     <div class="ls-card">
@@ -217,7 +259,7 @@
 
       <button class="ls-action" id="ls-generate"
         type="button" disabled>
-        Проверка на цена и кредити
+        Провери цена и кредити
       </button>
 
       <div class="ls-quote" id="ls-quote">
@@ -284,15 +326,26 @@
   const confirmGenerate = $('#ls-confirm-generate');
   const costInfo = $('#ls-cost');
 
+  const trimBox = $('#ls-trim');
+  const startSlider = $('#ls-start');
+  const startLabel = $('#ls-start-label');
+  const endLabel = $('#ls-end-label');
+  const trimStatus = $('#ls-trim-status');
+
   let imageData = null;
   let audioData = null;
   let audioObjectUrl = null;
   let audioDuration = null;
+  let originalDuration = null;
+  let decodedAudio = null;
+  let selectedStart = 0;
   let busy = false;
   let serverReady = false;
   let pollController = null;
   let estimateId = null;
   let idempotencyKey = null;
+  let audioProcessing = false;
+  let audioVersion = 0;
 
   function setStatus(message) {
     status.textContent = message;
@@ -309,6 +362,7 @@
       !!imageData &&
       !!audioData &&
       durationOK &&
+      !audioProcessing &&
       consent.checked;
 
     generate.disabled = busy || !ready;
@@ -341,6 +395,20 @@
       );
 
       reader.readAsDataURL(file);
+    });
+  }
+
+  function blobDataUrl(blob) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+
+      reader.onload = () => resolve(reader.result);
+
+      reader.onerror = () => reject(
+        new Error('Не успях да подготвя аудиооткъса.')
+      );
+
+      reader.readAsDataURL(blob);
     });
   }
 
@@ -399,6 +467,116 @@
 
       img.src = url;
     });
+  }
+
+  function encodeWav(buffer, startSeconds, durationSeconds) {
+    const sampleRate = buffer.sampleRate;
+    const start = Math.max(
+      0,
+      Math.floor(startSeconds * sampleRate)
+    );
+
+    const length = Math.min(
+      Math.floor(durationSeconds * sampleRate),
+      buffer.length - start
+    );
+
+    if (length <= 0) {
+      throw new Error('Избраният аудиооткъс е невалиден.');
+    }
+
+    const channels = Math.min(buffer.numberOfChannels, 2);
+    const bytesPerSample = 2;
+    const blockAlign = channels * bytesPerSample;
+    const dataSize = length * blockAlign;
+
+    const arrayBuffer = new ArrayBuffer(44 + dataSize);
+    const view = new DataView(arrayBuffer);
+
+    function writeString(offset, value) {
+      for (let i = 0; i < value.length; i++) {
+        view.setUint8(offset + i, value.charCodeAt(i));
+      }
+    }
+
+    writeString(0, 'RIFF');
+    view.setUint32(4, 36 + dataSize, true);
+    writeString(8, 'WAVE');
+    writeString(12, 'fmt ');
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true);
+    view.setUint16(22, channels, true);
+    view.setUint32(24, sampleRate, true);
+    view.setUint32(28, sampleRate * blockAlign, true);
+    view.setUint16(32, blockAlign, true);
+    view.setUint16(34, 16, true);
+    writeString(36, 'data');
+    view.setUint32(40, dataSize, true);
+
+    const channelData = [];
+
+    for (let channel = 0; channel < channels; channel++) {
+      channelData.push(buffer.getChannelData(channel));
+    }
+
+    let offset = 44;
+
+    for (let i = 0; i < length; i++) {
+      for (let channel = 0; channel < channels; channel++) {
+        let sample = channelData[channel][start + i];
+
+        sample = Math.max(-1, Math.min(1, sample));
+
+        const value = sample < 0
+          ? sample * 0x8000
+          : sample * 0x7FFF;
+
+        view.setInt16(offset, value, true);
+        offset += 2;
+      }
+    }
+
+    return new Blob([arrayBuffer], { type: 'audio/wav' });
+  }
+
+  async function prepareAudioClip() {
+    if (!decodedAudio || !Number.isFinite(originalDuration)) {
+      throw new Error('Аудиофайлът още не е зареден.');
+    }
+
+    const duration = Math.min(MAX_DURATION, originalDuration);
+
+    selectedStart = Math.max(
+      0,
+      Math.min(selectedStart, originalDuration - duration)
+    );
+
+    const wavBlob = encodeWav(
+      decodedAudio,
+      selectedStart,
+      duration
+    );
+
+    audioData = await blobDataUrl(wavBlob);
+    audioDuration = duration;
+
+    trimStatus.textContent =
+      `Готов откъс: ${duration.toFixed(1)} секунди.`;
+
+    updateButton();
+  }
+
+  function updateTrimLabels() {
+    const duration = Math.min(MAX_DURATION, originalDuration || 0);
+    const start = Number(startSlider.value) || 0;
+
+    selectedStart = start;
+
+    startLabel.textContent =
+      `Начало: ${start.toFixed(1)} сек.`;
+
+    endLabel.textContent =
+      `Край: ${(start + duration).toFixed(1)} сек.`;
   }
 
   function delay(ms, signal) {
@@ -534,11 +712,17 @@
   });
 
   audioInput.addEventListener('change', async () => {
+    const version = ++audioVersion;
+
     audioData = null;
     audioDuration = null;
+    originalDuration = null;
+    decodedAudio = null;
+    audioProcessing = true;
+
     resetQuote();
 
-    const file = audioInput.files && audioInput.files[0];
+    trimBox.style.display = 'none';
 
     if (audioObjectUrl) {
       URL.revokeObjectURL(audioObjectUrl);
@@ -549,7 +733,10 @@
     audioPreview.style.display = 'none';
     audioName.textContent = '';
 
+    const file = audioInput.files && audioInput.files[0];
+
     if (!file) {
+      audioProcessing = false;
       updateButton();
       return;
     }
@@ -557,6 +744,7 @@
     if (file.size > 18 * 1024 * 1024) {
       setStatus('Аудиофайлът трябва да е до 18 MB.');
       audioInput.value = '';
+      audioProcessing = false;
       updateButton();
       return;
     }
@@ -570,32 +758,66 @@
       `${file.name} · ${(file.size / 1024 / 1024).toFixed(1)} MB`;
 
     try {
-      audioData = await dataUrl(file);
+      setStatus('Зареждам песента и подготвям избора на откъс…');
 
-      audioDuration = await new Promise((resolve, reject) => {
-        const probe = new Audio();
+      const AudioContextClass =
+        window.AudioContext || window.webkitAudioContext;
 
-        probe.preload = 'metadata';
-
-        probe.onloadedmetadata = () => resolve(probe.duration);
-
-        probe.onerror = () => reject(
-          new Error(
-            'Не успях да проверя продължителността на аудиото.'
-          )
+      if (!AudioContextClass) {
+        throw new Error(
+          'Браузърът не поддържа обработка на аудио.'
         );
+      }
 
-        probe.src = audioObjectUrl;
-      });
+      const audioContext = new AudioContextClass();
 
-      if (!Number.isFinite(audioDuration) || audioDuration <= 0) {
+      try {
+        const response = await fetch(audioObjectUrl);
+        const arrayBuffer = await response.arrayBuffer();
+
+        decodedAudio = await audioContext.decodeAudioData(arrayBuffer);
+      } finally {
+        await audioContext.close().catch(() => {});
+      }
+
+      if (version !== audioVersion) return;
+
+      originalDuration = decodedAudio.duration;
+
+      if (!Number.isFinite(originalDuration) || originalDuration <= 0) {
         throw new Error('Невалидна продължителност на аудиото.');
       }
 
-      if (audioDuration > MAX_DURATION) {
+      const clipDuration = Math.min(MAX_DURATION, originalDuration);
+      const maxStart = Math.max(0, originalDuration - clipDuration);
+
+      startSlider.min = '0';
+      startSlider.max = maxStart.toFixed(1);
+      startSlider.step = '0.1';
+      startSlider.value = '0';
+
+      selectedStart = 0;
+
+      if (originalDuration > MAX_DURATION) {
+        trimBox.style.display = 'flex';
+        updateTrimLabels();
+
+        trimStatus.textContent =
+          'Подготвям първия 15-секунден откъс…';
+      } else {
+        trimBox.style.display = 'none';
+      }
+
+      await prepareAudioClip();
+
+      if (version !== audioVersion) return;
+
+      audioProcessing = false;
+
+      if (originalDuration > MAX_DURATION) {
         setStatus(
-          `Аудиото е ${audioDuration.toFixed(1)} секунди. ` +
-          'Sync Labs приема максимум 15 секунди.'
+          `Песента е ${originalDuration.toFixed(1)} секунди. ` +
+          'Избери желаните 15 секунди с плъзгача.'
         );
       } else {
         setStatus(
@@ -604,14 +826,70 @@
       }
 
     } catch (error) {
+      if (version !== audioVersion) return;
+
       audioData = null;
+      audioDuration = null;
+      decodedAudio = null;
+      audioProcessing = false;
 
       setStatus(
-        error.message || 'Не успях да прочета аудиофайла.'
+        error.message || 'Не успях да обработя аудиофайла.'
       );
     }
 
     updateButton();
+  });
+
+  startSlider.addEventListener('input', () => {
+    if (!decodedAudio) return;
+
+    updateTrimLabels();
+
+    trimStatus.textContent =
+      'Новият откъс ще бъде подготвен при отпускане на плъзгача.';
+  });
+
+  startSlider.addEventListener('change', async () => {
+    if (!decodedAudio || busy) return;
+
+    const version = audioVersion;
+
+    audioProcessing = true;
+    audioData = null;
+    audioDuration = null;
+
+    resetQuote();
+    updateButton();
+
+    updateTrimLabels();
+
+    trimStatus.textContent = 'Подготвям избрания откъс…';
+    setStatus('Изрязвам избраните 15 секунди…');
+
+    try {
+      await prepareAudioClip();
+
+      if (version !== audioVersion) return;
+
+      setStatus(
+        `Избраният откъс е готов. Начало: ` +
+        `${selectedStart.toFixed(1)} секунди.`
+      );
+
+    } catch (error) {
+      audioData = null;
+      audioDuration = null;
+
+      setStatus(
+        error.message || 'Не успях да изрежа откъса.'
+      );
+
+      trimStatus.textContent = 'Грешка при подготовката на откъса.';
+    } finally {
+      audioProcessing = false;
+      updateButton();
+    }
   });
 
   consent.addEventListener('change', updateButton);
@@ -785,6 +1063,7 @@
     quoteText.textContent =
       `Доставчик: Sync Labs\n` +
       `Продължителност: ${duration.toFixed(1)} секунди\n` +
+      `Начало на откъса: ${selectedStart.toFixed(1)} секунди\n` +
       `Оценена цена: ${priceText}\n` +
       `Оценени кредити: ${creditsText}\n\n` +
       `ВАЖНО:\n` +
@@ -808,6 +1087,7 @@
       !serverReady ||
       !imageData ||
       !audioData ||
+      audioProcessing ||
       !consent.checked
     ) {
       return;
